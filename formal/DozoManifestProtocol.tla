@@ -12,8 +12,8 @@
 \*   - Multi-generation reader pins (`Weak<Manifest>`) & read-only replica polling lag
 \*   - Safe non-recursive orphan GC over `runs/` AND `annotations/` with pre-delete fencing CAS
 \*
-\* Synced to commit: d689baff0ba7ffd88b7aae2b80e36e25a302a239
-\* Covered-files digest (SHA-256): 96a1335bea61cb7a2e24e1678c54680fa44bd560b614180fdbdac324d53bcdf6
+\* Synced to commit: 441c6e7a1bc6af46f8192cb30c0bfaf2bef1c750
+\* Covered-files digest (SHA-256): bb33ba5a1a255475ffc599648feb579d67e93adef74439ba32c949f41397bb20
 \*   (dozo-engine/src/{catalog.rs, engine.rs, local_store.rs, store.rs}; machine-checked by
 \*   `uv run scripts/check_manifest_sync.py`, which recomputes the digest and must match SKILL.md)
 \* Model checker: everystate 0.4.2 (`everystate -workers 4 -deadlock -config formal/DozoManifestProtocol.cfg formal/DozoManifestProtocol.tla`)
