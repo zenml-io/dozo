@@ -2,26 +2,26 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: kura-bench-postgres
+    container_name: dozo-bench-postgres
     environment:
-      POSTGRES_USER: kura
-      POSTGRES_PASSWORD: kura_bench_password
+      POSTGRES_USER: dozo
+      POSTGRES_PASSWORD: dozo_bench_password
       POSTGRES_DB: zenith
     ports:
       - "127.0.0.1:15432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U kura -d zenith"]
+      test: ["CMD-SHELL", "pg_isready -U dozo -d zenith"]
       interval: 2s
       timeout: 3s
       retries: 15
 
   s3:
     image: versity/versitygw:latest
-    container_name: kura-bench-s3
+    container_name: dozo-bench-s3
     command: ["--port", ":9000", "posix", "/data"]
     environment:
-      ROOT_ACCESS_KEY_ID: kuraadmin
-      ROOT_SECRET_ACCESS_KEY: kurabenchpassword
+      ROOT_ACCESS_KEY_ID: dozoadmin
+      ROOT_SECRET_ACCESS_KEY: dozobenchpassword
       VGW_REGION: us-east-1
     ports:
       - "127.0.0.1:19000:9000"

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Phase 1 dataset in local `--data-dir` mode: storage footprint + search-hit latency (no Docker).
 
-Ingests a frozen Phase 1 dataset (`uv run kura-bench generate ...`) with the same arrival-ordered
-2,000-span batches as `kura-bench run-kura`, compacts, and reports:
+Ingests a frozen Phase 1 dataset (`uv run dozo-bench generate ...`) with the same arrival-ordered
+2,000-span batches as `dozo-bench run-dozo`, compacts, and reports:
 
 - the storage breakdown (`/v1/stats`): total / Parquet / FTS / filter / routes bytes;
 - `POST /v1/search` latency for the three frozen FTS keywords, as a count and as
@@ -33,14 +33,14 @@ def wait_ready(base: str, proc: subprocess.Popen[bytes], timeout_s: float = 30.0
     deadline = time.perf_counter() + timeout_s
     while time.perf_counter() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"kura exited early with code {proc.returncode}")
+            raise RuntimeError(f"dozo exited early with code {proc.returncode}")
         try:
             if httpx.get(f"{base}/v1/readyz", timeout=2.0).status_code == 200:
                 return
         except httpx.HTTPError:
             pass
         time.sleep(0.05)
-    raise TimeoutError("kura did not become ready")
+    raise TimeoutError("dozo did not become ready")
 
 
 def ingest(client: httpx.Client, files: list[Path], batch_rows: int, max_batch_bytes: int) -> int:
@@ -88,7 +88,7 @@ def timed(client: httpx.Client, body: dict[str, Any], iterations: int) -> tuple[
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset-dir", type=Path, default=Path(".data/medium"))
-    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/kura"))
+    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/dozo"))
     ap.add_argument("--port", type=int, default=18197)
     ap.add_argument("--iterations", type=int, default=7)
     ap.add_argument("--results", type=Path, default=None)
@@ -99,8 +99,8 @@ def main() -> None:
     files = [f if f.exists() else args.dataset_dir / f.name for f in files]
     base = f"http://127.0.0.1:{args.port}"
 
-    with tempfile.TemporaryDirectory(prefix="kura-phase1-") as tmp:
-        log = open(Path(tmp) / "kura.log", "wb")
+    with tempfile.TemporaryDirectory(prefix="dozo-phase1-") as tmp:
+        log = open(Path(tmp) / "dozo.log", "wb")
         proc = subprocess.Popen(
             [str(args.bin), "--listen", f"127.0.0.1:{args.port}", "--data-dir", str(Path(tmp) / "data")],
             stdout=log,

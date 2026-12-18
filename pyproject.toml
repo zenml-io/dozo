@@ -1,8 +1,8 @@
 [project]
-name = "kura-bench"
+name = "dozo-bench"
 version = "0.1.0"
 license = "Apache-2.0"
-description = "Phase 1 AI agent trace storage benchmark and correctness harness for Kura"
+description = "Phase 1 AI agent trace storage benchmark and correctness harness for Dozo"
 requires-python = ">=3.12"
 dependencies = [
     "duckdb>=1.4.0",
@@ -19,21 +19,21 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3.0",
-    # Contract tests for examples/kura_kitaru_importer.py (ImportedSession, flatten_nodes).
+    # Contract tests for examples/dozo_kitaru_importer.py (ImportedSession, flatten_nodes).
     "kitaru>=0.27.0",
     # Kitaru's real deterministic evaluators, so the write-back/rules tests compare against them.
     "kitaru-evaluator>=0.3.1",
 ]
 
 [project.scripts]
-kura-bench = "kura_bench.cli:main"
+dozo-bench = "dozo_bench.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/kura_bench"]
+packages = ["src/dozo_bench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -16,19 +16,19 @@ _spec.loader.exec_module(cfl)
 
 # Frozen snapshot from when the 1000-line limit landed. Never add keys or raise values.
 _INITIAL_BASELINE: dict[str, int] = {
-    "kura-engine/src/engine.rs": 6462,
-    "kura-engine/src/run.rs": 2329,
-    "kura-engine/src/catalog.rs": 2282,
-    "kura-engine/src/aggregate.rs": 1664,
-    "kura-engine/src/search.rs": 1640,
-    "kura-engine/src/trajectory.rs": 1364,
-    "kura-engine/src/query.rs": 1312,
-    "kura-engine/src/dst.rs": 1226,
-    "kura-engine/src/index.rs": 1147,
-    "src/kura_bench/generator.py": 1049,
-    "src/kura_bench/cli.py": 1034,
-    "kura-engine/src/server.rs": 1006,
-    "kura-engine/src/fuzz_tests.rs": 1001,
+    "dozo-engine/src/engine.rs": 6462,
+    "dozo-engine/src/run.rs": 2329,
+    "dozo-engine/src/catalog.rs": 2282,
+    "dozo-engine/src/aggregate.rs": 1664,
+    "dozo-engine/src/search.rs": 1640,
+    "dozo-engine/src/trajectory.rs": 1364,
+    "dozo-engine/src/query.rs": 1312,
+    "dozo-engine/src/dst.rs": 1226,
+    "dozo-engine/src/index.rs": 1147,
+    "src/dozo_bench/generator.py": 1049,
+    "src/dozo_bench/cli.py": 1034,
+    "dozo-engine/src/server.rs": 1006,
+    "dozo-engine/src/fuzz_tests.rs": 1001,
 }
 
 

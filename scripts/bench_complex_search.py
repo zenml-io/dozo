@@ -6,7 +6,7 @@ Addresses the toy-vocabulary gap in Phase 1 by generating realistic high-cardina
 customer IDs, nested JSON metadata, system prompts that mention refusal instructions vs actual
 refusal completions).
 
-Runs live `kura --data-dir` (zero Docker required) against **DuckDB 2.0.1** reading the EXACT same
+Runs live `dozo --data-dir` (zero Docker required) against **DuckDB 2.0.1** reading the EXACT same
 footer-last `.krun` Parquet-polyglot files, verifying 100% exact count parity on every query and
 comparing cold vs warm latencies and storage overhead.
 """
@@ -140,7 +140,7 @@ def generate_batch(
             elif idx % 220 == 9:
                 tool_io = f"tool={tool} status=429 code=rate_limit_burst_cap detail={vocab[rng.randrange(n_vocab)]}"
             # Adversarial near-misses: token-boundary cases where naive substring matching and
-            # Kura's identifier-token semantics disagree. Each branch consumes exactly one RNG draw
+            # Dozo's identifier-token semantics disagree. Each branch consumes exactly one RNG draw
             # (like the branches it replaces) so the rest of the dataset stays byte-identical.
             elif idx % 260 == 71:
                 # NOT `rate_limit_exceeded`, NOT `rate_limit*` (token is `xrate_limit_exceeded`)
@@ -192,12 +192,12 @@ def generate_batch(
 
 
 # --- DuckDB truth-oracle helpers ------------------------------------------------------------
-# Kura matches bare words / identifiers / `prefix*` against *tokens*, not raw substrings. A
+# Dozo matches bare words / identifiers / `prefix*` against *tokens*, not raw substrings. A
 # compound identifier token is a maximal run of `[a-z0-9_.\-/:]` with leading/trailing separators
 # trimmed; runs containing `/` or `:` are additionally indexed as their `/`/`:`-split parts. The
-# regexes below encode that boundary rule in plain SQL so the oracle stays independent of Kura's
-# code. (Kura skips identifiers longer than 64 bytes, and reads the JSON escapes `\n`, `\r`, `\t`
-# as separators (`kura-engine/src/text_escape.rs`); the generator emits neither long runs nor
+# regexes below encode that boundary rule in plain SQL so the oracle stays independent of Dozo's
+# code. (Dozo skips identifiers longer than 64 bytes, and reads the JSON escapes `\n`, `\r`, `\t`
+# as separators (`dozo-engine/src/text_escape.rs`); the generator emits neither long runs nor
 # backslashes, so the regexes leave both rules out.)
 _IDENT_CLASS = r"a-z0-9_./:\-"
 _SEP_CLASS = r"_.\-"
@@ -206,13 +206,13 @@ _RIGHT_EDGE = rf"[{_SEP_CLASS}]*($|[^{_IDENT_CLASS}]|[/:])"
 
 
 def sql_ident_token(col: str, ident: str) -> str:
-    """Row contains `ident` as a whole identifier token (Kura `tool:rate_limit_exceeded`)."""
+    """Row contains `ident` as a whole identifier token (Dozo `tool:rate_limit_exceeded`)."""
     pattern = _LEFT_EDGE + re.escape(ident.lower()) + _RIGHT_EDGE
     return f"regexp_matches(lower(coalesce({col},'')), '{pattern}')"
 
 
 def sql_ident_prefix(col: str, prefix: str) -> str:
-    """Row contains an identifier token starting with `prefix` (Kura `tool:rate_limit*`)."""
+    """Row contains an identifier token starting with `prefix` (Dozo `tool:rate_limit*`)."""
     pattern = _LEFT_EDGE + re.escape(prefix.lower())
     return f"regexp_matches(lower(coalesce({col},'')), '{pattern}')"
 
@@ -256,16 +256,16 @@ def wait_ready(port: int, proc: subprocess.Popen[bytes], log_path: Path | None =
                     err = proc.stderr.read().decode(errors="replace")
                 else:
                     err = ""
-                raise RuntimeError(f"kura exited early ({proc.returncode}): {err}")
+                raise RuntimeError(f"dozo exited early ({proc.returncode}): {err}")
             time.sleep(0.05)
-    raise RuntimeError("kura healthz timeout")
+    raise RuntimeError("dozo healthz timeout")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bench v2: realistic-vocabulary complex search vs DuckDB")
     parser.add_argument("--spans", type=int, default=20_000, help="Number of spans to generate (default 20,000)")
     parser.add_argument("--batch-size", type=int, default=2_000)
-    parser.add_argument("--bin", type=Path, default=Path(".cache/.bin/kura"))
+    parser.add_argument("--bin", type=Path, default=Path(".cache/.bin/dozo"))
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--results", type=Path, default=None, help="Optional JSON output path")
     args = parser.parse_args()
@@ -276,8 +276,8 @@ def main() -> None:
     cutoff_24h = now_ms - 24 * 3_600_000
 
     with tempfile.TemporaryDirectory() as td:
-        data_dir = Path(td) / "kura_data"
-        log_path = Path(td) / "kura.stderr.log"
+        data_dir = Path(td) / "dozo_data"
+        log_path = Path(td) / "dozo.stderr.log"
         port = 18115
         with log_path.open("ab") as log_file:
             proc = subprocess.Popen(
@@ -324,7 +324,7 @@ def main() -> None:
                 f"filter={stats['filter_bytes']/1e6:.2f}, fts={stats['fts_bytes']/1e6:.2f} MB)"
             )
 
-            # Complex queries + DuckDB SQL truth oracle (WHERE clauses). Token-level Kura matchers
+            # Complex queries + DuckDB SQL truth oracle (WHERE clauses). Token-level Dozo matchers
             # (bare identifiers, `prefix*`) use boundary-aware regexes; phrases and alnum infixes
             # use substring `contains` (see oracle helpers above for why that is exact).
             refusal = sql_contains("completion", "I cannot help with that")
@@ -375,10 +375,10 @@ def main() -> None:
             # Sanity check that the adversarial near-miss rows exist and that the naive substring
             # oracle would have been wrong on this dataset (so the token-aware oracle is load-bearing).
             naive_exact = con.execute(
-                f"SELECT count(*) FROM kura_spans WHERE {sql_contains('tool_io_text', 'rate_limit_exceeded')}"
+                f"SELECT count(*) FROM dozo_spans WHERE {sql_contains('tool_io_text', 'rate_limit_exceeded')}"
             ).fetchone()[0]
             token_exact = con.execute(
-                f"SELECT count(*) FROM kura_spans WHERE {sql_ident_token('tool_io_text', 'rate_limit_exceeded')}"
+                f"SELECT count(*) FROM dozo_spans WHERE {sql_ident_token('tool_io_text', 'rate_limit_exceeded')}"
             ).fetchone()[0]
             print(
                 f"Oracle check: substring('rate_limit_exceeded')={naive_exact} vs "
@@ -387,12 +387,12 @@ def main() -> None:
             assert naive_exact > token_exact, "near-miss rows missing: token oracle not exercised"
 
             print(
-                f"\n{'Query':<58} | {'Hits':>6} | {'Kura cnt':>9} | {'Duck cnt':>9} | "
-                f"{'Kura top20':>10} | {'Duck top20':>10} | {'Cnt x':>6} | {'Top20 x':>7} | Parity"
+                f"\n{'Query':<58} | {'Hits':>6} | {'Dozo cnt':>9} | {'Duck cnt':>9} | "
+                f"{'Dozo top20':>10} | {'Duck top20':>10} | {'Cnt x':>6} | {'Top20 x':>7} | Parity"
             )
             print("-" * 150)
 
-            # Restart Kura cleanly so first run warms from disk, then compare apples-to-apples!
+            # Restart Dozo cleanly so first run warms from disk, then compare apples-to-apples!
             proc.terminate()
             proc.wait(timeout=5)
             with log_path.open("ab") as log_file:
@@ -422,45 +422,45 @@ def main() -> None:
 
             search_url = f"http://127.0.0.1:{port}/v1/search"
             results: list[dict[str, Any]] = []
-            for label, kura_q, where in queries:
-                count_sql = f"SELECT count(*) FROM kura_spans WHERE {where}"
+            for label, dozo_q, where in queries:
+                count_sql = f"SELECT count(*) FROM dozo_spans WHERE {where}"
                 topk_sql = (
-                    f"SELECT {TOPK_COLS} FROM kura_spans WHERE {where} "
+                    f"SELECT {TOPK_COLS} FROM dozo_spans WHERE {where} "
                     f"ORDER BY start_time_ms DESC, span_id ASC LIMIT 20"
                 )
-                # Count-only: Kura `limit=0, count=exact` vs DuckDB `SELECT count(*)`.
-                kura_count_ms, k_res = median_ms(
-                    lambda: http_json(search_url, {"q": kura_q, "limit": 0, "count": "exact"})
+                # Count-only: Dozo `limit=0, count=exact` vs DuckDB `SELECT count(*)`.
+                dozo_count_ms, k_res = median_ms(
+                    lambda: http_json(search_url, {"q": dozo_q, "limit": 0, "count": "exact"})
                 )
                 duck_count_ms, duck_cnt = median_ms(lambda: con.execute(count_sql).fetchone()[0])
                 # What a UI actually needs: exact count + newest 20 hits with text.
-                kura_top_ms, k_hits = median_ms(
-                    lambda: http_json(search_url, {"q": kura_q, "limit": 20, "count": "exact"})
+                dozo_top_ms, k_hits = median_ms(
+                    lambda: http_json(search_url, {"q": dozo_q, "limit": 20, "count": "exact"})
                 )
                 duck_top_ms, duck_rows = median_ms(lambda: con.execute(topk_sql).fetchall())
 
                 assert k_res["count_is_exact"], f"Expected exact count for {label}"
                 count_ok = k_res["total_matches"] == duck_cnt and k_hits["total_matches"] == duck_cnt
-                kura_ids = [h["span_id"] for h in k_hits["hits"]]
+                dozo_ids = [h["span_id"] for h in k_hits["hits"]]
                 duck_ids = [r[0] for r in duck_rows]
-                hits_ok = kura_ids == duck_ids
+                hits_ok = dozo_ids == duck_ids
                 parity = "EXACT" if (count_ok and hits_ok) else (
                     f"MISMATCH (count {k_res['total_matches']} vs {duck_cnt}; "
                     f"top20 ids equal={hits_ok})"
                 )
                 print(
-                    f"{label:<58} | {duck_cnt:>6} | {kura_count_ms:>7.2f}ms | {duck_count_ms:>7.2f}ms | "
-                    f"{kura_top_ms:>8.2f}ms | {duck_top_ms:>8.2f}ms | "
-                    f"{duck_count_ms / max(kura_count_ms, 0.01):>5.1f}x | "
-                    f"{duck_top_ms / max(kura_top_ms, 0.01):>6.1f}x | {parity}"
+                    f"{label:<58} | {duck_cnt:>6} | {dozo_count_ms:>7.2f}ms | {duck_count_ms:>7.2f}ms | "
+                    f"{dozo_top_ms:>8.2f}ms | {duck_top_ms:>8.2f}ms | "
+                    f"{duck_count_ms / max(dozo_count_ms, 0.01):>5.1f}x | "
+                    f"{duck_top_ms / max(dozo_top_ms, 0.01):>6.1f}x | {parity}"
                 )
                 results.append(
                     {
                         "label": label,
                         "hits": duck_cnt,
-                        "kura_count_ms": round(kura_count_ms, 3),
+                        "dozo_count_ms": round(dozo_count_ms, 3),
                         "duckdb_count_ms": round(duck_count_ms, 3),
-                        "kura_top20_ms": round(kura_top_ms, 3),
+                        "dozo_top20_ms": round(dozo_top_ms, 3),
                         "duckdb_top20_ms": round(duck_top_ms, 3),
                         "count_parity": count_ok,
                         "top20_parity": hits_ok,

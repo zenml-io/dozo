@@ -446,7 +446,7 @@ wheels = [
 ]
 
 [[package]]
-name = "kura-bench"
+name = "dozo-bench"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

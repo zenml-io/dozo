@@ -1,25 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 462" width="780" height="462" role="img" aria-label="1 Million Spans Scale Benchmark: Kura vs DuckDB Parquet">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 462" width="780" height="462" role="img" aria-label="1 Million Spans Scale Benchmark: Dozo vs DuckDB Parquet">
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif; }
     .title { font-size: 16px; font-weight: 700; fill: #0F172A; }
     .sub { font-size: 11.5px; fill: #475569; }
     .group-label { font-size: 11.5px; font-weight: 600; fill: #1E293B; }
     .val { font-size: 10px; fill: #334155; font-variant-numeric: tabular-nums; }
-    .val-kura { font-size: 10px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }
+    .val-dozo { font-size: 10px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }
     .tick { font-size: 9.8px; fill: #64748B; }
     .legend { font-size: 10.5px; fill: #334155; }
     .pill-bg { fill: #F0FDFA; stroke: #99F6E4; }
     .pill-txt { font-size: 10.2px; font-weight: 600; fill: #115E59; }
   </style>
   <rect x="0.5" y="0.5" width="779" height="461" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
-  <text x="26" y="31" class="title">At 1,000,000 Spans (26.7 GB raw): Kura vs. Sorted DuckDB Parquet</text>
+  <text x="26" y="31" class="title">At 1,000,000 Spans (26.7 GB raw): Dozo vs. Sorted DuckDB Parquet</text>
   <text x="26" y="49" class="sub">Lower is better · log scale · 20 ms S3 RTT · 3-run median · 4-vCPU cloud VM · 100% DuckDB parity · 746 MB total on S3</text>
   <rect x="26" y="62" width="10" height="10" rx="2.5" fill="#0F766E"/>
-  <text x="40" y="70.5" class="legend">Kura Warm RAM (0 S3)</text>
+  <text x="40" y="70.5" class="legend">Dozo Warm RAM (0 S3)</text>
   <rect x="169" y="62" width="10" height="10" rx="2.5" fill="#14B8A6"/>
-  <text x="183" y="70.5" class="legend">Kura NVMe Restart (0 S3)</text>
+  <text x="183" y="70.5" class="legend">Dozo NVMe Restart (0 S3)</text>
   <rect x="336" y="62" width="10" height="10" rx="2.5" fill="#0284C7"/>
-  <text x="350" y="70.5" class="legend">Kura Cold S3</text>
+  <text x="350" y="70.5" class="legend">Dozo Cold S3</text>
   <rect x="431" y="62" width="10" height="10" rx="2.5" fill="#475569"/>
   <text x="445" y="70.5" class="legend">DuckDB Parquet Warm</text>
   <rect x="568" y="62" width="10" height="10" rx="2.5" fill="#94A3B8"/>
@@ -36,44 +36,44 @@
   <text x="637.2" y="406" text-anchor="middle" class="tick">10s</text>
   <text x="26" y="136" class="group-label">Trace Load (24 spans)</text>
   <rect x="220" y="104.0" width="184.9" height="10" rx="2.5" fill="#0F766E"/>
-  <text x="409.9" y="112.5" class="val-kura">35.6 ms</text>
+  <text x="409.9" y="112.5" class="val-dozo">35.6 ms</text>
   <rect x="220" y="116.5" width="197.1" height="10" rx="2.5" fill="#14B8A6"/>
-  <text x="422.1" y="125.0" class="val-kura">47.8 ms</text>
+  <text x="422.1" y="125.0" class="val-dozo">47.8 ms</text>
   <rect x="220" y="129.0" width="229.4" height="10" rx="2.5" fill="#0284C7"/>
-  <text x="454.4" y="137.5" class="val-kura">105 ms</text>
+  <text x="454.4" y="137.5" class="val-dozo">105 ms</text>
   <rect x="220" y="141.5" width="235.2" height="10" rx="2.5" fill="#475569"/>
   <text x="460.2" y="150.0" class="val">121 ms</text>
   <rect x="220" y="154.0" width="278.3" height="10" rx="2.5" fill="#94A3B8"/>
   <text x="503.3" y="162.5" class="val">343 ms</text>
   <text x="26" y="210" class="group-label">Metadata Filter (top-50)</text>
   <rect x="220" y="178.0" width="59.9" height="10" rx="2.5" fill="#0F766E"/>
-  <text x="284.9" y="186.5" class="val-kura">1.71 ms</text>
+  <text x="284.9" y="186.5" class="val-dozo">1.71 ms</text>
   <rect x="220" y="190.5" width="204.5" height="10" rx="2.5" fill="#14B8A6"/>
-  <text x="429.5" y="199.0" class="val-kura">57.2 ms</text>
+  <text x="429.5" y="199.0" class="val-dozo">57.2 ms</text>
   <rect x="220" y="203.0" width="236.2" height="10" rx="2.5" fill="#0284C7"/>
-  <text x="461.2" y="211.5" class="val-kura">124 ms</text>
+  <text x="461.2" y="211.5" class="val-dozo">124 ms</text>
   <rect x="220" y="215.5" width="244.3" height="10" rx="2.5" fill="#475569"/>
   <text x="469.3" y="224.0" class="val">150 ms</text>
   <rect x="220" y="228.0" width="394.5" height="10" rx="2.5" fill="#94A3B8"/>
   <text x="619.5" y="236.5" class="val">5,757 ms</text>
   <text x="26" y="284" class="group-label">FTS Count by Agent (1M spans)</text>
   <rect x="220" y="252.0" width="68.9" height="10" rx="2.5" fill="#0F766E"/>
-  <text x="293.9" y="260.5" class="val-kura">2.13 ms</text>
+  <text x="293.9" y="260.5" class="val-dozo">2.13 ms</text>
   <rect x="220" y="264.5" width="225.0" height="10" rx="2.5" fill="#14B8A6"/>
-  <text x="450.0" y="273.0" class="val-kura">94.1 ms</text>
+  <text x="450.0" y="273.0" class="val-dozo">94.1 ms</text>
   <rect x="220" y="277.0" width="266.3" height="10" rx="2.5" fill="#0284C7"/>
-  <text x="491.3" y="285.5" class="val-kura">257 ms</text>
+  <text x="491.3" y="285.5" class="val-dozo">257 ms</text>
   <rect x="220" y="289.5" width="446.8" height="10" rx="2.5" fill="#475569"/>
   <text x="671.8" y="298.0" class="val">20,482 ms</text>
   <rect x="220" y="302.0" width="449.8" height="10" rx="2.5" fill="#94A3B8"/>
   <text x="674.8" y="310.5" class="val">22,010 ms</text>
   <text x="26" y="358" class="group-label">Thread Reconstruct (118 spans)</text>
   <rect x="220" y="326.0" width="215.3" height="10" rx="2.5" fill="#0F766E"/>
-  <text x="440.3" y="334.5" class="val-kura">74.3 ms</text>
+  <text x="440.3" y="334.5" class="val-dozo">74.3 ms</text>
   <rect x="220" y="338.5" width="227.6" height="10" rx="2.5" fill="#14B8A6"/>
-  <text x="452.6" y="347.0" class="val-kura">100 ms</text>
+  <text x="452.6" y="347.0" class="val-dozo">100 ms</text>
   <rect x="220" y="351.0" width="239.7" height="10" rx="2.5" fill="#0284C7"/>
-  <text x="464.7" y="359.5" class="val-kura">134 ms</text>
+  <text x="464.7" y="359.5" class="val-dozo">134 ms</text>
   <rect x="220" y="363.5" width="255.2" height="10" rx="2.5" fill="#475569"/>
   <text x="480.2" y="372.0" class="val">196 ms</text>
   <rect x="220" y="376.0" width="294.3" height="10" rx="2.5" fill="#94A3B8"/>

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import duckdb
 
-from kura_bench.generator import HOUR_MS, generate_dataset, generate_stress_200mb_trace
+from dozo_bench.generator import HOUR_MS, generate_dataset, generate_stress_200mb_trace
 
 
 def test_generator_is_deterministic_and_agent_shaped(tmp_path: Path) -> None:

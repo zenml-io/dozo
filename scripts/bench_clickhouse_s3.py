@@ -12,12 +12,12 @@ S3 requests and bytes per cold query come from ClickHouse's own `system.query_lo
 (`S3GetObject`, `ReadBufferFromS3Bytes`).
 
 Differences to keep in mind when reading the numbers: ClickHouse keeps part metadata on local disk
-(Kura reads its manifest from the bucket at start), and the full-text queries use `hasToken`
-(whole-token match served by the text index) where Kura's count-by-agent matches substrings; the
+(Dozo reads its manifest from the bucket at start), and the full-text queries use `hasToken`
+(whole-token match served by the text index) where Dozo's count-by-agent matches substrings; the
 script prints row counts so the two can be compared.
 
     # needs a ClickHouse server binary (a release download or a package install)
-    KURA_S3_ACCESS_KEY=... KURA_S3_SECRET_KEY=... uv run scripts/bench_clickhouse_s3.py \\
+    DOZO_S3_ACCESS_KEY=... DOZO_S3_SECRET_KEY=... uv run scripts/bench_clickhouse_s3.py \\
         --clickhouse-bin ./clickhouse --endpoint https://<account>.r2.cloudflarestorage.com \\
         --region auto --bucket my-bench-bucket --dataset-dir .data/medium
 """
@@ -62,8 +62,8 @@ CONFIG = """<clickhouse>
       <s3>
         <type>s3</type>
         <endpoint>{endpoint}/{bucket}/{prefix}/</endpoint>
-        <access_key_id from_env="KURA_S3_ACCESS_KEY"/>
-        <secret_access_key from_env="KURA_S3_SECRET_KEY"/>
+        <access_key_id from_env="DOZO_S3_ACCESS_KEY"/>
+        <secret_access_key from_env="DOZO_S3_SECRET_KEY"/>
         <region>{region}</region>
         <!-- Cloudflare R2 rejects multipart uploads whose parts differ in size. -->
         <s3_strict_upload_part_size>16777216</s3_strict_upload_part_size>
@@ -154,7 +154,7 @@ def main() -> None:
     ap.add_argument("--iterations", type=int, default=5)
     ap.add_argument("--results", type=Path, default=None)
     args = ap.parse_args()
-    for var in ("KURA_S3_ACCESS_KEY", "KURA_S3_SECRET_KEY"):
+    for var in ("DOZO_S3_ACCESS_KEY", "DOZO_S3_SECRET_KEY"):
         if not os.environ.get(var):
             raise SystemExit(f"{var} must be set")
 

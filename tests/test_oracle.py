@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from kura_bench.generator import generate_dataset
-from kura_bench.oracle import DuckDBTruthOracle, compare_exact
+from dozo_bench.generator import generate_dataset
+from dozo_bench.oracle import DuckDBTruthOracle, compare_exact
 
 
 def test_oracle_computes_nonempty_canonical_truth_and_catches_silent_skips(tmp_path: Path) -> None:

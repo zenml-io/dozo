@@ -1,0 +1,21 @@
+{
+  "title": "DozoConnection",
+  "description": "Dozo connection for the Dozo importer's API imports.",
+  "type": "object",
+  "properties": {
+    "DOZO_READ_TOKEN": {
+      "title": "Dozo read token",
+      "description": "Bearer token with Dozo's read role (--read-token, or a read entry in --tokens-file).",
+      "type": "string",
+      "format": "password",
+      "writeOnly": true
+    },
+    "DOZO_URL": {
+      "title": "Dozo URL",
+      "description": "Base URL of the Dozo HTTP server the worker can reach.",
+      "type": "string",
+      "default": "http://127.0.0.1:18095"
+    }
+  },
+  "required": ["DOZO_READ_TOKEN"]
+}

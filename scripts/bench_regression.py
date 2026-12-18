@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A/B regression gate: run Bench v2 and Phase 1 local with two Kura binaries on this machine.
+"""A/B regression gate: run Bench v2 and Phase 1 local with two Dozo binaries on this machine.
 
 Both binaries are measured on the same machine in alternating rounds, so the comparison does not
 depend on how fast the machine is. The gate fails when the new binary
@@ -11,7 +11,7 @@ depend on how fast the machine is. The gate fails when the new binary
 
 Latency per query is the best median across rounds, which is robust to a noisy neighbour.
 
-    uv run scripts/bench_regression.py --base-bin base/kura --new-bin .cache/.bin/kura \\
+    uv run scripts/bench_regression.py --base-bin base/dozo --new-bin .cache/.bin/dozo \\
         --dataset-dir .data/medium --summary summary.md
 """
 
@@ -30,9 +30,9 @@ SUBPROCESS_TIMEOUT_SECS = 600
 
 
 def bench_env() -> dict[str, str]:
-    """Keep logging symmetric across pre- and post-#28 binaries (`kura::access=off`)."""
+    """Keep logging symmetric across pre- and post-#28 binaries (`dozo::access=off`)."""
     env = dict(os.environ)
-    env.setdefault("RUST_LOG", "warn,kura::access=off")
+    env.setdefault("RUST_LOG", "warn,dozo::access=off")
     return env
 
 
@@ -93,8 +93,8 @@ def flatten(v2: dict, p1: dict) -> dict[str, float]:
         "storage_bytes/phase1": float(p1["total_mb"]) * 1024 * 1024,
     }
     for q in v2["queries"]:
-        m[f"ms/bench_v2/count/{q['label']}"] = float(q["kura_count_ms"])
-        m[f"ms/bench_v2/top20/{q['label']}"] = float(q["kura_top20_ms"])
+        m[f"ms/bench_v2/count/{q['label']}"] = float(q["dozo_count_ms"])
+        m[f"ms/bench_v2/top20/{q['label']}"] = float(q["dozo_top20_ms"])
     for q in p1["queries"]:
         m[f"ms/phase1/count/{q['keyword']}"] = float(q["count_ms"])
         m[f"ms/phase1/top20/{q['keyword']}"] = float(q["count_top20_ms"])
@@ -161,7 +161,7 @@ def main() -> int:
     parity: dict[str, dict[str, tuple[int, list[str]]]] = {}
     parity_errors: list[str] = []
     bins = {"base": args.base_bin.resolve(), "new": args.new_bin.resolve()}
-    with tempfile.TemporaryDirectory(prefix="kura-regress-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="dozo-regress-") as tmp:
         for i in range(args.rounds):
             for side in ("base", "new"):
                 print(f"round {i + 1}/{args.rounds}: {side}", flush=True)
@@ -187,7 +187,7 @@ def main() -> int:
     print(table + "\n\n" + verdict)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as f:
-            f.write(f"## Kura benchmark regression gate\n\n{table}\n\n{verdict}\n")
+            f.write(f"## Dozo benchmark regression gate\n\n{table}\n\n{verdict}\n")
     return 1 if reasons else 0
 
 

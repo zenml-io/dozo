@@ -1,13 +1,13 @@
-"""DuckDB parity for Kura's embedded SQL endpoint (`POST /v1/sql`, `--features sql`, issue #14).
+"""DuckDB parity for Dozo's embedded SQL endpoint (`POST /v1/sql`, `--features sql`, issue #14).
 
-One real Kura binary built with `--features sql` runs on a temporary `--data-dir`. The test
+One real Dozo binary built with `--features sql` runs on a temporary `--data-dir`. The test
 writes spans (including re-sent copies of the same span), annotations (including a label
 overwritten twice), and promoted attributes over runs with different schemas, then erases one
-trace with `POST /v1/admin/delete`. It then runs the same SQL through Kura and through stock
+trace with `POST /v1/admin/delete`. It then runs the same SQL through Dozo and through stock
 DuckDB 2.0.1 reading the same live `.krun` files (`GET /v1/duckdb/view.sql?source=local`) plus
 `/v1/annotations.parquet`, and requires identical answers.
 
-Set `KURA_SQL_BIN` to the binary (CI builds it); without it the test is skipped, and with it set
+Set `DOZO_SQL_BIN` to the binary (CI builds it); without it the test is skipped, and with it set
 to a missing file the test fails. A default-build binary answers `501` and fails the test too.
 """
 
@@ -35,13 +35,13 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def sql_binary() -> Path:
-    path = Path(os.environ["KURA_SQL_BIN"])
+    path = Path(os.environ["DOZO_SQL_BIN"])
     # Set but wrong is a failure, never a skip: CI must not pass by skipping the parity check.
-    assert path.is_file() and os.access(path, os.X_OK), f"KURA_SQL_BIN={path} is not an executable file"
+    assert path.is_file() and os.access(path, os.X_OK), f"DOZO_SQL_BIN={path} is not an executable file"
     return path
 
 
-pytestmark = pytest.mark.skipif("KURA_SQL_BIN" not in os.environ, reason="KURA_SQL_BIN (a `--features sql` Kura binary) not set")
+pytestmark = pytest.mark.skipif("DOZO_SQL_BIN" not in os.environ, reason="DOZO_SQL_BIN (a `--features sql` Dozo binary) not set")
 
 
 def ulid(n: int) -> str:
@@ -56,7 +56,7 @@ def free_port() -> int:
 
 
 @contextmanager
-def kura(data_dir: str, *extra: str) -> Generator[str]:
+def dozo(data_dir: str, *extra: str) -> Generator[str]:
     binary = sql_binary()
     port = free_port()
     args = [str(binary), "--data-dir", data_dir, "--listen", f"127.0.0.1:{port}", "--read-token", READ,
@@ -72,7 +72,7 @@ def kura(data_dir: str, *extra: str) -> Generator[str]:
                 pass
             time.sleep(0.05)
         else:
-            raise RuntimeError("Kura did not become ready")
+            raise RuntimeError("Dozo did not become ready")
         yield url
     finally:
         proc.terminate()
@@ -142,18 +142,18 @@ def build_store(data_dir: str) -> tuple[str, str]:
     """Write the dataset across three server starts; return (victim trace id, annotated trace id)."""
     victim = ulid(10_000 + 3)
     # Start 1: no promoted attributes. Two WAL runs; the second re-sends 12 spans with new content.
-    with kura(data_dir) as url:
+    with dozo(data_dir) as url:
         post(url, "/v1/ingest", batch([make_span(t, i, {"lat": t * 10 + i, "Customer": {"Tier": "gold" if t % 2 else "free"}})
                                        for t in range(0, 12) for i in range(6)]))
         time.sleep(0.01)
         post(url, "/v1/ingest", batch([make_span(t, i, {"lat": 0.5 + t}, completion=f"re-sent {t}/{i}", status="error")
                                        for t in range(0, 12, 3) for i in range(0, 6, 2)]))
     # Start 2: `lat` promoted as f64 (stored column in these runs only), plus one compaction of nothing.
-    with kura(data_dir, "--promote-attr", "lat:f64,customer.tier:string") as url:
+    with dozo(data_dir, "--promote-attr", "lat:f64,customer.tier:string") as url:
         post(url, "/v1/ingest", batch([make_span(t, i, {"LAT": t + i / 4, "customer.tier": "silver"}) for t in range(12, 20) for i in range(5)]))
         post(url, "/v1/ingest", batch([make_span(t, i, {"lat": "slow"}) for t in range(20, 22) for i in range(4)]))
     # Start 3: same promotion; annotations (latest wins) and the GDPR erasure of `victim`.
-    with kura(data_dir, "--promote-attr", "lat:f64,customer.tier:string") as url:
+    with dozo(data_dir, "--promote-attr", "lat:f64,customer.tier:string") as url:
         anns = []
         for t in range(0, 22, 2):
             anns.append({"trace_id": ulid(10_000 + t), "key": "helpfulness", "score": (t % 7) / 7, "source": "judge"})
@@ -178,11 +178,11 @@ def duckdb_conn(url: str, tmp: Path) -> duckdb.DuckDBPyConnection:
     ann_path.write_bytes(ann.content)
     con = duckdb.connect()
     con.execute(view.text)
-    con.execute(f"CREATE OR REPLACE VIEW kura_annotations AS SELECT * FROM read_parquet('{ann_path}')")
+    con.execute(f"CREATE OR REPLACE VIEW dozo_annotations AS SELECT * FROM read_parquet('{ann_path}')")
     return con
 
 
-def kura_sql(url: str, sql: str) -> tuple[list[str], list[list[Any]]]:
+def dozo_sql(url: str, sql: str) -> tuple[list[str], list[list[Any]]]:
     rows: list[list[Any]] = []
     cursor = None
     while True:
@@ -207,67 +207,67 @@ def same(a: Any, b: Any) -> bool:
 
 
 def assert_parity(url: str, con: duckdb.DuckDBPyConnection, sql: str, duck_sql: str | None = None) -> list[list[Any]]:
-    cols, got = kura_sql(url, sql)
+    cols, got = dozo_sql(url, sql)
     cur = con.execute(duck_sql or sql)
     want = [list(r) for r in cur.fetchall()]
     assert cols == [d[0] for d in cur.description], sql
-    assert len(got) == len(want), f"{sql}: {len(got)} rows from Kura, {len(want)} from DuckDB"
+    assert len(got) == len(want), f"{sql}: {len(got)} rows from Dozo, {len(want)} from DuckDB"
     for g, w in zip(got, want, strict=True):
-        assert len(g) == len(w) and all(same(x, y) for x, y in zip(g, w, strict=True)), f"{sql}:\nkura   {g}\nduckdb {w}"
+        assert len(g) == len(w) and all(same(x, y) for x, y in zip(g, w, strict=True)), f"{sql}:\ndozo   {g}\nduckdb {w}"
     return got
 
 
 # Same SQL text on both engines (DataFusion's DuckDB dialect accepts all of these).
 QUERIES = [
-    "SELECT count(*) AS n FROM kura_spans",
-    "SELECT count(*) AS n, count(DISTINCT trace_id) AS traces, count(DISTINCT span_id) AS spans FROM kura_spans",
-    "SELECT agent, model, count(*) AS n, sum(input_tokens) AS tin, sum(cost_usd) AS cost FROM kura_spans "
+    "SELECT count(*) AS n FROM dozo_spans",
+    "SELECT count(*) AS n, count(DISTINCT trace_id) AS traces, count(DISTINCT span_id) AS spans FROM dozo_spans",
+    "SELECT agent, model, count(*) AS n, sum(input_tokens) AS tin, sum(cost_usd) AS cost FROM dozo_spans "
     "GROUP BY agent, model ORDER BY agent, model NULLS FIRST",
-    "SELECT trace_id, span_id, status, completion, arrival_time_ms > 0 AS arrived FROM kura_spans ORDER BY trace_id, span_id",
-    "SELECT s.agent, a.key, count(*) AS n, avg(a.score) AS avg_score FROM kura_spans s "
-    "JOIN kura_annotations a ON a.trace_id = s.trace_id GROUP BY s.agent, a.key ORDER BY s.agent, a.key",
-    "SELECT * FROM kura_traces ORDER BY trace_id",
-    "SELECT * FROM kura_threads ORDER BY thread_id",
-    "SELECT * FROM kura_annotations ORDER BY id",
-    "SELECT trace_id, count(*) AS n FROM kura_spans WHERE completion LIKE '%refund%' GROUP BY trace_id ORDER BY trace_id",
+    "SELECT trace_id, span_id, status, completion, arrival_time_ms > 0 AS arrived FROM dozo_spans ORDER BY trace_id, span_id",
+    "SELECT s.agent, a.key, count(*) AS n, avg(a.score) AS avg_score FROM dozo_spans s "
+    "JOIN dozo_annotations a ON a.trace_id = s.trace_id GROUP BY s.agent, a.key ORDER BY s.agent, a.key",
+    "SELECT * FROM dozo_traces ORDER BY trace_id",
+    "SELECT * FROM dozo_threads ORDER BY thread_id",
+    "SELECT * FROM dozo_annotations ORDER BY id",
+    "SELECT trace_id, count(*) AS n FROM dozo_spans WHERE completion LIKE '%refund%' GROUP BY trace_id ORDER BY trace_id",
     "SELECT trace_id, span_id, row_number() OVER (PARTITION BY trace_id ORDER BY start_time_ms, span_id) AS rn "
-    "FROM kura_spans ORDER BY trace_id, rn",
+    "FROM dozo_spans ORDER BY trace_id, rn",
     "SELECT CASE WHEN cost_usd > 0.5 THEN 'high' ELSE 'low' END AS bucket, count(*) AS n, max(end_time_ms - start_time_ms) AS longest "
-    "FROM kura_spans GROUP BY bucket HAVING count(*) > 0 ORDER BY bucket",
-    "SELECT t.root_agent, count(*) AS traces, sum(t.total_cost_usd) AS cost FROM kura_traces t "
-    "LEFT JOIN kura_annotations a ON a.trace_id = t.trace_id AND a.key = 'helpfulness' "
+    "FROM dozo_spans GROUP BY bucket HAVING count(*) > 0 ORDER BY bucket",
+    "SELECT t.root_agent, count(*) AS traces, sum(t.total_cost_usd) AS cost FROM dozo_traces t "
+    "LEFT JOIN dozo_annotations a ON a.trace_id = t.trace_id AND a.key = 'helpfulness' "
     "WHERE a.score IS NULL OR a.score < 0.5 GROUP BY t.root_agent ORDER BY t.root_agent",
-    'SELECT span_id, "attr.lat", "attr.customer.tier" FROM kura_spans ORDER BY span_id',
-    'SELECT "attr.customer.tier" AS tier, count(*) AS n, sum("attr.lat") AS lat FROM kura_spans GROUP BY tier ORDER BY tier NULLS FIRST',
+    'SELECT span_id, "attr.lat", "attr.customer.tier" FROM dozo_spans ORDER BY span_id',
+    'SELECT "attr.customer.tier" AS tier, count(*) AS n, sum("attr.lat") AS lat FROM dozo_spans GROUP BY tier ORDER BY tier NULLS FIRST',
 ]
 
 
 def test_sql_endpoint_matches_duckdb_on_the_same_live_runs() -> None:
     with tempfile.TemporaryDirectory() as data_dir, tempfile.TemporaryDirectory() as tmp:
         victim, triaged = build_store(data_dir)
-        with kura(data_dir, "--promote-attr", "lat:f64,customer.tier:string") as url:
+        with dozo(data_dir, "--promote-attr", "lat:f64,customer.tier:string") as url:
             con = duckdb_conn(url, Path(tmp))
             for sql in QUERIES:
                 assert_parity(url, con, sql)
             # Span dedup: 72 + 40 + 8 stored originals minus the erased trace's 6, plus the 5 tie spans;
             # re-sent copies count once.
-            assert kura_sql(url, "SELECT count(*) FROM kura_spans")[1] == [[119]]
+            assert dozo_sql(url, "SELECT count(*) FROM dozo_spans")[1] == [[119]]
             # Ties on start_time_ms (and a trace across threads) break by span_id in both engines.
-            ties = assert_parity(url, con, "SELECT trace_id, thread_id, root_agent, root_status FROM kura_traces "
+            ties = assert_parity(url, con, "SELECT trace_id, thread_id, root_agent, root_status FROM dozo_traces "
                                  f"WHERE trace_id IN ('{ulid(10_030)}', '{ulid(10_031)}', '{ulid(10_032)}') ORDER BY trace_id")
             assert ties == [[ulid(10_030), "th-y", "critic", "ok"], [ulid(10_031), "th-tie", "late-id", "ok"],
                             [ulid(10_032), "th-tie", "early-id", "ok"]]
-            assert assert_parity(url, con, "SELECT agent, trace_count FROM kura_threads WHERE thread_id = 'th-tie'") == [["early-id", 2]]
-            resent = assert_parity(url, con, "SELECT completion FROM kura_spans WHERE completion LIKE 're-sent %' ORDER BY completion")
+            assert assert_parity(url, con, "SELECT agent, trace_count FROM dozo_threads WHERE thread_id = 'th-tie'") == [["early-id", 2]]
+            resent = assert_parity(url, con, "SELECT completion FROM dozo_spans WHERE completion LIKE 're-sent %' ORDER BY completion")
             assert len(resent) == 9  # 4 traces x 3 spans re-sent, minus the erased trace's 3
             # Latest-wins annotations.
-            assert kura_sql(url, f"SELECT label FROM kura_annotations WHERE trace_id = '{triaged}' AND lower(key) = 'triage'")[1] == [["final"]]
+            assert dozo_sql(url, f"SELECT label FROM dozo_annotations WHERE trace_id = '{triaged}' AND lower(key) = 'triage'")[1] == [["final"]]
             # GDPR: the erased trace is gone from every table, in both engines.
-            for table in ["kura_spans", "kura_traces", "kura_annotations"]:
+            for table in ["dozo_spans", "dozo_traces", "dozo_annotations"]:
                 rows = assert_parity(url, con, f"SELECT count(*) AS n FROM {table} WHERE trace_id = '{victim}'")
                 assert rows == [[0]], table
             # Arbitrary SQL can never become a write or a file read.
-            for bad in ["DROP TABLE kura_spans", f"SELECT * FROM '{data_dir}/CURRENT'", "SELECT 1; SELECT 2"]:
+            for bad in ["DROP TABLE dozo_spans", f"SELECT * FROM '{data_dir}/CURRENT'", "SELECT 1; SELECT 2"]:
                 resp = httpx.post(f"{url}/v1/sql", json={"sql": bad}, headers={"Authorization": f"Bearer {READ}"}, timeout=30)
                 assert resp.status_code == 400, (bad, resp.text)
-            assert kura_sql(url, "SELECT count(*) FROM kura_spans")[1] == [[119]]
+            assert dozo_sql(url, "SELECT count(*) FROM dozo_spans")[1] == [[119]]
