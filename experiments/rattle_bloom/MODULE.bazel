@@ -1,0 +1,10 @@
+"""Kura's Bloom codec, built with Rattle's Rust dialect. See README.md."""
+
+bazel_dep(name = "rattle")
+
+# Where `modal_rattle.py` clones Rattle. Elsewhere, pass `--override_module=rattle=/path/to/rattle/rattle`
+# (for example in an untracked `user.bazelrc` next to this file).
+local_path_override(
+    module_name = "rattle",
+    path = "/opt/rattle/rattle",
+)
