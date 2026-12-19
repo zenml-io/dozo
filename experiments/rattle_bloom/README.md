@@ -1,6 +1,6 @@
 # Experiment: Kura's Bloom codec in Rattle
 
-Status (2026-12-18): set up, **not yet run**. No Rattle compiler exists to run it with until a bootstrap finishes (see "Where it stands").
+Status (2026-12-19): set up, **not yet run**. No Rattle compiler has been built yet: the one bootstrap attempt was cut off (see "Where it stands"). Next step: run `modal_rattle.py::bootstrap`.
 
 ## What this is
 
@@ -58,6 +58,7 @@ Not yet verified: the script loads against `modal` 1.7.1, but it has not been ru
 
 ## Where it stands
 
-- A bootstrap was started on 2026-12-18 in a 4-core, 15 GiB cloud container, well under the documented size. It reached stage 1 of 5. Whether it finishes, or runs out of memory in a later stage, is not known yet. That container is temporary, so its compiler will not outlive it.
+- A bootstrap was started on 2026-12-18 in a 4-core, 15 GiB cloud container, well under the documented size. Stage 0 (building AnTT with Cargo) finished in 13.5 minutes. Partway through stage 1 the container was restarted because the session went idle, which killed the build. It did not fail and did not run out of memory, so this run says nothing about how much memory the later stages need. No compiler was produced.
+- Lesson: do not run the bootstrap anywhere that recycles the machine when nobody is typing. It needs many uninterrupted hours and can be silent for one of them. `modal_rattle.py` exists for this.
 - Bazel's default download hosts (`bcr.bazel.build`, `releases.bazel.build`) were blocked there. The GitHub copies work: `BAZELISK_BASE_URL=https://github.com/bazelbuild/bazel/releases/download` and `--registry=https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/main/`.
 - Rattle was pinned at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`.
