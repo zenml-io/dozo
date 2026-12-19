@@ -11,17 +11,17 @@ permissions:
 
 jobs:
   rust:
-    name: Rust (`kura-engine`)
+    name: Rust (`dozo-engine`)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: kura-engine
+        working-directory: dozo-engine
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: kura-engine
+          workspaces: dozo-engine
       - name: Run unit tests
         run: cargo test --locked
       - name: Check release binary build
@@ -29,8 +29,8 @@ jobs:
       # `everystate conform`: each real Rust DST trace must be a behaviour of the TLA+ spec.
       - name: Export DST conform traces
         run: >-
-          KURA_DST_TRACE="$RUNNER_TEMP/kura_dst_trace.jsonl"
-          KURA_DST_TRACE_PIN_GC="$RUNNER_TEMP/kura_dst_trace_pin_gc.jsonl"
+          DOZO_DST_TRACE="$RUNNER_TEMP/dozo_dst_trace.jsonl"
+          DOZO_DST_TRACE_PIN_GC="$RUNNER_TEMP/dozo_dst_trace_pin_gc.jsonl"
           cargo test --locked dst_export_conform_trace
       - name: Cache `everystate` 0.4.2
         uses: actions/cache@v4
@@ -44,13 +44,13 @@ jobs:
             cargo install everystate --version 0.4.2 --locked --force
           fi
           everystate --version | grep -qx "everystate 0.4.2"
-      - name: Check DST traces conform to `formal/KuraManifestProtocol.tla`
+      - name: Check DST traces conform to `formal/DozoManifestProtocol.tla`
         working-directory: .
         run: |
-          everystate conform -config formal/KuraManifestProtocol.conform.cfg -hidden 4 \
-            -trace "$RUNNER_TEMP/kura_dst_trace.jsonl" formal/KuraManifestProtocol.tla
-          everystate conform -config formal/KuraManifestProtocol.conform_pin_gc.cfg -hidden 4 \
-            -trace "$RUNNER_TEMP/kura_dst_trace_pin_gc.jsonl" formal/KuraManifestProtocol.tla
+          everystate conform -config formal/DozoManifestProtocol.conform.cfg -hidden 4 \
+            -trace "$RUNNER_TEMP/dozo_dst_trace.jsonl" formal/DozoManifestProtocol.tla
+          everystate conform -config formal/DozoManifestProtocol.conform_pin_gc.cfg -hidden 4 \
+            -trace "$RUNNER_TEMP/dozo_dst_trace_pin_gc.jsonl" formal/DozoManifestProtocol.tla
 
   # Embedded SQL (`--features sql`, issue #14): its unit tests, the dependency check that keeps a
   # single copy of arrow/parquet/object_store, and the parity test against stock DuckDB.
@@ -62,18 +62,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: kura-engine
+          workspaces: dozo-engine
           key: sql
       - name: Check the `sql` build has one copy of arrow, parquet and object_store
-        working-directory: kura-engine
+        working-directory: dozo-engine
         run: |
           dupes=$(cargo tree -d --locked --features sql --depth 0 | grep -E '^(arrow|parquet|object_store)' || true)
           if [ -n "$dupes" ]; then echo "duplicate crates in the sql build:"; echo "$dupes"; exit 1; fi
       - name: Run unit tests with `--features sql`
-        working-directory: kura-engine
+        working-directory: dozo-engine
         run: cargo test --locked --features sql
       - name: Build the `--features sql` binary
-        working-directory: kura-engine
+        working-directory: dozo-engine
         run: cargo build --locked --features sql
       - uses: astral-sh/setup-uv@v5
         with:
@@ -83,11 +83,11 @@ jobs:
         run: uv sync --extra dev --frozen
       - name: Check `POST /v1/sql` answers match DuckDB 2.0.1 on the same live runs
         env:
-          KURA_SQL_BIN: kura-engine/target/debug/kura
+          DOZO_SQL_BIN: dozo-engine/target/debug/dozo
         run: uv run pytest tests/test_sql_duckdb_parity.py -v
 
   formal-model:
-    name: TLA+ model check (`KuraManifestProtocol${{ matrix.config }}.cfg`)
+    name: TLA+ model check (`DozoManifestProtocol${{ matrix.config }}.cfg`)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -116,8 +116,8 @@ jobs:
       - name: Run `everystate` (exhaustive, all invariants)
         run: >-
           everystate -workers 2 -deadlock
-          -config "formal/KuraManifestProtocol${{ matrix.config }}.cfg"
-          formal/KuraManifestProtocol.tla
+          -config "formal/DozoManifestProtocol${{ matrix.config }}.cfg"
+          formal/DozoManifestProtocol.tla
 
   # The covered Rust files hash to a SHA-256 digest that SKILL.md and the .tla header must both
   # record. On a pull request the checkout is GitHub's merge commit, so a PR (or a stale branch
@@ -130,11 +130,11 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.14"
-      - name: Check covered-files digest in `SKILL.md` and `formal/KuraManifestProtocol.tla`
+      - name: Check covered-files digest in `SKILL.md` and `formal/DozoManifestProtocol.tla`
         run: uv run scripts/check_manifest_sync.py
 
   python:
-    name: Python (`kura-bench`)
+    name: Python (`dozo-bench`)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -8,10 +8,10 @@
 Generates the deterministic dataset from `realistic_dataset.py` (growing conversation history
 resent in every prompt, long shared system prompts and tool schemas, heavy-tailed tool outputs,
 reused retrieved documents, a few 0.2-2 MB base64 blobs, long-running and late-arriving spans),
-ingests it into a local `kura --data-dir` (zero Docker), compacts, and then:
+ingests it into a local `dozo --data-dir` (zero Docker), compacts, and then:
 
 * prints the storage breakdown from `/v1/stats` next to the raw payload bytes and the
-  compression ratio (deterministic for a given `--spans/--seed/--profile` and Kura build);
+  compression ratio (deterministic for a given `--spans/--seed/--profile` and Dozo build);
 * runs 10 `POST /v1/search` queries as count-only and as count + newest 20 hits, each verified
   for EXACT parity (count, newest-20 span IDs and order) against a token-boundary-aware DuckDB
   oracle reading the same `.krun` files through `GET /v1/duckdb/view.sql`;
@@ -23,7 +23,7 @@ machine runs this: treat them as indicative only (noisy on shared or small hosts
 on a quiet machine before quoting them. Storage and parity results do not depend on the host.
 
     uv run scripts/bench_realistic.py --spans 20000 [--profile chat|tools|mixed] [--seed N]
-        [--bin .cache/.bin/kura] [--iterations 3] [--results out.json] [--duckdb-threads N]
+        [--bin .cache/.bin/dozo] [--iterations 3] [--results out.json] [--duckdb-threads N]
 """
 
 from __future__ import annotations
@@ -56,11 +56,11 @@ MAX_BATCH_SPANS = 2_000
 # --- DuckDB truth oracle ------------------------------------------------------------------------
 # Same token rules as Bench v2's oracle (a compound identifier is a maximal run of
 # `[a-z0-9_.\-/:]` with edge separators trimmed, also indexed as its `/`/`:`-split parts), plus
-# the rule Bench v2 could ignore because its generator never triggered it: Kura does not index
+# the rule Bench v2 could ignore because its generator never triggered it: Dozo does not index
 # identifier runs whose trimmed length exceeds 64 bytes (deep file paths, long URLs, base64).
 # Runs are enumerated explicitly so that length rule is exact; the `contains` guard keeps the
-# regex off the (vast majority of) rows that cannot match. Kura also reads the JSON escapes `\n`,
-# `\r`, `\t` as separators (`kura-engine/src/text_escape.rs`); this generator never emits a
+# regex off the (vast majority of) rows that cannot match. Dozo also reads the JSON escapes `\n`,
+# `\r`, `\t` as separators (`dozo-engine/src/text_escape.rs`); this generator never emits a
 # backslash (checked for all three profiles), so the oracle leaves that rule out.
 _RUN = r"[a-z0-9_./:\-]+"
 _TRIM = r"^[_./:\-]+|[_./:\-]+$"
@@ -83,12 +83,12 @@ def _ident_terms_match(col: str, needle: str, test: str) -> str:
 
 
 def sql_ident_token(col: str, ident: str) -> str:
-    """Kura `field:ident` for an identifier containing a separator (exact token match)."""
+    """Dozo `field:ident` for an identifier containing a separator (exact token match)."""
     return _ident_terms_match(col, ident.lower(), f"{{x}} = '{ident.lower()}'")
 
 
 def sql_ident_prefix(col: str, prefix: str) -> str:
-    """Kura `field:prefix*` for a prefix containing a separator (so only identifier terms match)."""
+    """Dozo `field:prefix*` for a prefix containing a separator (so only identifier terms match)."""
     return _ident_terms_match(col, prefix.lower(), f"starts_with({{x}}, '{prefix.lower()}')")
 
 
@@ -106,7 +106,7 @@ def any_text(fn: Callable[[str, str], str], needle: str) -> str:
 
 
 def build_queries() -> list[tuple[str, str, str]]:
-    """(label, Kura query, DuckDB WHERE clause)."""
+    """(label, Dozo query, DuckDB WHERE clause)."""
     cutoff_24h = rd.BASE_NOW_MS - 24 * rd.HOUR_MS
     refusal = sql_phrase("completion", rd.REFUSAL)
     ident = sql_ident_token("tool_io_text", rd.NEEDLE_IDENT)
@@ -128,14 +128,14 @@ def build_queries() -> list[tuple[str, str, str]]:
     ]
 
 
-# --- Kura process + ingest ------------------------------------------------------------------------
+# --- Dozo process + ingest ------------------------------------------------------------------------
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
 
-def start_kura(bin_path: Path, data_dir: Path, port: int, log_path: Path) -> subprocess.Popen[bytes]:
+def start_dozo(bin_path: Path, data_dir: Path, port: int, log_path: Path) -> subprocess.Popen[bytes]:
     with log_path.open("ab") as log_file:
         proc = subprocess.Popen(
             [str(bin_path), "--data-dir", str(data_dir), "--listen", f"127.0.0.1:{port}", "--auto-compact-wal-runs", "0"],
@@ -150,10 +150,10 @@ def start_kura(bin_path: Path, data_dir: Path, port: int, log_path: Path) -> sub
         except Exception:
             if proc.poll() is not None:
                 tail = log_path.read_text(errors="replace")[-4000:] if log_path.exists() else ""
-                raise RuntimeError(f"kura exited early ({proc.returncode}): {tail}")
+                raise RuntimeError(f"dozo exited early ({proc.returncode}): {tail}")
             time.sleep(0.05)
     proc.terminate()
-    raise RuntimeError("kura healthz timeout")
+    raise RuntimeError("dozo healthz timeout")
 
 
 def post_json(url: str, payload: dict[str, Any] | None = None, timeout: float = 600.0) -> Any:
@@ -217,7 +217,7 @@ def main() -> int:
     parser.add_argument("--spans", type=int, default=20_000)
     parser.add_argument("--seed", type=int, default=rd.DEFAULT_SEED)
     parser.add_argument("--profile", choices=sorted(rd.PROFILES), default="mixed", help="chat = history-heavy, tools = tool-output-heavy, mixed = both (default)")
-    parser.add_argument("--bin", type=Path, default=Path(".cache/.bin/kura"))
+    parser.add_argument("--bin", type=Path, default=Path(".cache/.bin/dozo"))
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--results", type=Path, default=None, help="Optional JSON output path")
     parser.add_argument("--duckdb-threads", type=int, default=0, help="Cap DuckDB threads (0 = DuckDB default)")
@@ -236,9 +236,9 @@ def main() -> int:
     failures: list[str] = []
     gen = rd.RealisticGenerator(args.seed, args.profile)
     with tempfile.TemporaryDirectory() as td:
-        data_dir, port, log_path = Path(td) / "kura_data", free_port(), Path(td) / "kura.stderr.log"
+        data_dir, port, log_path = Path(td) / "dozo_data", free_port(), Path(td) / "dozo.stderr.log"
         base = f"http://127.0.0.1:{port}"
-        proc = start_kura(args.bin, data_dir, port, log_path)
+        proc = start_dozo(args.bin, data_dir, port, log_path)
         try:
             t0 = time.perf_counter()
             info = ingest(base, gen, args.spans)
@@ -251,7 +251,7 @@ def main() -> int:
             # Restart so reads start from disk, exactly like Bench v2.
             proc.terminate()
             proc.wait(timeout=30)
-            proc = start_kura(args.bin, data_dir, port, log_path)
+            proc = start_dozo(args.bin, data_dir, port, log_path)
 
             con = duckdb.connect(":memory:")
             if args.duckdb_threads > 0:
@@ -272,72 +272,72 @@ def main() -> int:
             )
             print(f"Compression ratio: {raw / total:.2f}x raw payload / total stored ({raw / stats['parquet_bytes']:.2f}x vs parquet only); indexes add {(total - stats['parquet_bytes']) / raw * 100:.2f}% of raw")
 
-            n_rows = con.execute("SELECT count(*) FROM kura_spans").fetchone()[0]
+            n_rows = con.execute("SELECT count(*) FROM dozo_spans").fetchone()[0]
             if n_rows != args.spans:
                 failures.append(f"row count: DuckDB sees {n_rows} spans, generator emitted {args.spans}")
 
             # Oracle sanity: the near-miss rows exist, and the 64-byte identifier limit is exercised.
             def cnt(where: str) -> int:
-                return con.execute(f"SELECT count(*) FROM kura_spans WHERE {where}").fetchone()[0]
+                return con.execute(f"SELECT count(*) FROM dozo_spans WHERE {where}").fetchone()[0]
 
             sub = cnt(b2.sql_contains("tool_io_text", rd.NEEDLE_IDENT))
             naive = cnt(sql_naive_token("tool_io_text", rd.NEEDLE_IDENT))
             exact = cnt(sql_ident_token("tool_io_text", rd.NEEDLE_IDENT))
             print(
-                f"Oracle check (`tool:{rd.NEEDLE_IDENT}`): substring={sub}, token-boundary={naive}, Kura rule (runs <= 64 bytes)={exact}. "
+                f"Oracle check (`tool:{rd.NEEDLE_IDENT}`): substring={sub}, token-boundary={naive}, Dozo rule (runs <= 64 bytes)={exact}. "
                 f"{naive - exact} tool spans hold the identifier only inside a longer-than-64-byte URL and are not matched by design."
             )
             if args.spans >= 5_000 and not sub > naive > exact > 0:
                 failures.append("oracle check: planted near-miss / long-run rows missing")
 
             print(
-                f"\n{'Query':<52} | {'Hits':>6} | {'Kura cnt':>9} | {'Duck cnt':>9} | {'Kura top20':>10} | {'Duck top20':>10} | Parity"
+                f"\n{'Query':<52} | {'Hits':>6} | {'Dozo cnt':>9} | {'Duck cnt':>9} | {'Dozo top20':>10} | {'Duck top20':>10} | Parity"
                 f"\n{'-' * 132}"
             )
             search_url = f"{base}/v1/search"
             results: list[dict[str, Any]] = []
-            for label, kura_q, where in build_queries():
-                count_sql = f"SELECT count(*) FROM kura_spans WHERE {where}"
-                topk_sql = f"SELECT {b2.TOPK_COLS} FROM kura_spans WHERE {where} ORDER BY start_time_ms DESC, span_id ASC LIMIT 20"
-                kura_count_ms, k_res = median_ms(lambda: b2.http_json(search_url, {"q": kura_q, "limit": 0, "count": "exact"}))
+            for label, dozo_q, where in build_queries():
+                count_sql = f"SELECT count(*) FROM dozo_spans WHERE {where}"
+                topk_sql = f"SELECT {b2.TOPK_COLS} FROM dozo_spans WHERE {where} ORDER BY start_time_ms DESC, span_id ASC LIMIT 20"
+                dozo_count_ms, k_res = median_ms(lambda: b2.http_json(search_url, {"q": dozo_q, "limit": 0, "count": "exact"}))
                 duck_count_ms, duck_cnt = median_ms(lambda: con.execute(count_sql).fetchone()[0])
-                kura_top_ms, k_hits = median_ms(lambda: b2.http_json(search_url, {"q": kura_q, "limit": 20, "count": "exact"}))
+                dozo_top_ms, k_hits = median_ms(lambda: b2.http_json(search_url, {"q": dozo_q, "limit": 20, "count": "exact"}))
                 duck_top_ms, duck_rows = median_ms(lambda: con.execute(topk_sql).fetchall())
                 count_ok = bool(k_res["count_is_exact"]) and k_res["total_matches"] == duck_cnt == k_hits["total_matches"]
-                kura_ids = [h["span_id"] for h in k_hits["hits"]]
-                hits_ok = kura_ids == [r[0] for r in duck_rows]
+                dozo_ids = [h["span_id"] for h in k_hits["hits"]]
+                hits_ok = dozo_ids == [r[0] for r in duck_rows]
                 parity = "EXACT" if count_ok and hits_ok else f"MISMATCH (count {k_res['total_matches']}/{k_hits['total_matches']} vs {duck_cnt}; top20 equal={hits_ok})"
-                print(f"{label:<52} | {duck_cnt:>6} | {kura_count_ms:>7.2f}ms | {duck_count_ms:>7.2f}ms | {kura_top_ms:>8.2f}ms | {duck_top_ms:>8.2f}ms | {parity}")
+                print(f"{label:<52} | {duck_cnt:>6} | {dozo_count_ms:>7.2f}ms | {duck_count_ms:>7.2f}ms | {dozo_top_ms:>8.2f}ms | {duck_top_ms:>8.2f}ms | {parity}")
                 if not (count_ok and hits_ok):
-                    failures.append(f"search {kura_q!r}: {parity}")
+                    failures.append(f"search {dozo_q!r}: {parity}")
                 results.append({
-                    "label": label, "q": kura_q, "hits": duck_cnt, "kura_count_ms": round(kura_count_ms, 3), "duckdb_count_ms": round(duck_count_ms, 3),
-                    "kura_top20_ms": round(kura_top_ms, 3), "duckdb_top20_ms": round(duck_top_ms, 3), "count_parity": count_ok, "top20_parity": hits_ok,
+                    "label": label, "q": dozo_q, "hits": duck_cnt, "dozo_count_ms": round(dozo_count_ms, 3), "duckdb_count_ms": round(duck_count_ms, 3),
+                    "dozo_top20_ms": round(dozo_top_ms, 3), "duckdb_top20_ms": round(duck_top_ms, 3), "count_parity": count_ok, "top20_parity": hits_ok,
                 })
 
             # Trace load + thread reconstruct for the largest and a few seeded-random IDs.
             pick = random.Random(args.seed)
             loads: list[dict[str, Any]] = []
-            print(f"\n{'Load':<52} | {'Spans':>6} | {'MB':>7} | {'Kura':>9} | {'DuckDB':>9} | Parity\n{'-' * 104}")
+            print(f"\n{'Load':<52} | {'Spans':>6} | {'MB':>7} | {'Dozo':>9} | {'DuckDB':>9} | Parity\n{'-' * 104}")
             for kind, counts, order in (("trace", info["trace_spans"], "start_time_ms, span_id"), ("thread", info["thread_spans"], "turn_index, start_time_ms, span_id")):
                 ids = sorted(counts)
                 biggest = max(ids, key=lambda i: (info["id_bytes"][i], i))
                 others = [i for i in ids if i != biggest]
                 for ident in [biggest] + pick.sample(others, min(args.samples - 1, len(others))):
-                    kura_ms, k_spans = median_ms(lambda: get_ndjson(f"{base}/v1/{kind}s/{ident}"))
-                    # Kura returns canonical (ULID) IDs; look the same rows up in DuckDB by them.
+                    dozo_ms, k_spans = median_ms(lambda: get_ndjson(f"{base}/v1/{kind}s/{ident}"))
+                    # Dozo returns canonical (ULID) IDs; look the same rows up in DuckDB by them.
                     key = k_spans[0][f"{kind}_id"] if k_spans else ident
-                    sql = f"SELECT span_id, prompt, completion, tool_io_text FROM kura_spans WHERE {kind}_id = ? ORDER BY {order}"
+                    sql = f"SELECT span_id, prompt, completion, tool_io_text FROM dozo_spans WHERE {kind}_id = ? ORDER BY {order}"
                     duck_ms, rows = median_ms(lambda: con.execute(sql, [key]).fetchall())
                     got = [(s["span_id"], payload_sha(s.get("prompt"), s.get("completion"), s.get("tool_io_text"))) for s in k_spans]
                     want = [(r[0], payload_sha(r[1], r[2], r[3])) for r in rows]
                     ok = got == want and len(got) == counts[ident]
                     mb = sum(len(x or "") for r in rows for x in r[1:]) / 1e6
                     label = f"{kind} {ident}" + (" (largest)" if ident == biggest else "")
-                    print(f"{label:<52} | {len(got):>6} | {mb:>7.2f} | {kura_ms:>7.2f}ms | {duck_ms:>7.2f}ms | {'EXACT' if ok else 'MISMATCH'}")
+                    print(f"{label:<52} | {len(got):>6} | {mb:>7.2f} | {dozo_ms:>7.2f}ms | {duck_ms:>7.2f}ms | {'EXACT' if ok else 'MISMATCH'}")
                     if not ok:
-                        failures.append(f"{kind} load {ident}: kura={len(got)} duckdb={len(want)} generated={counts[ident]} spans, payload/order equal={got == want}")
-                    loads.append({"kind": kind, "id": ident, "spans": len(got), "payload_mb": round(mb, 3), "kura_ms": round(kura_ms, 3), "duckdb_ms": round(duck_ms, 3), "parity": ok})
+                        failures.append(f"{kind} load {ident}: dozo={len(got)} duckdb={len(want)} generated={counts[ident]} spans, payload/order equal={got == want}")
+                    loads.append({"kind": kind, "id": ident, "spans": len(got), "payload_mb": round(mb, 3), "dozo_ms": round(dozo_ms, 3), "duckdb_ms": round(duck_ms, 3), "parity": ok})
 
             if args.results:
                 args.results.parent.mkdir(parents=True, exist_ok=True)
@@ -346,7 +346,7 @@ def main() -> int:
                     "threads": len(info["thread_spans"]), "traces": len(info["trace_spans"]), "span_types": info["span_types"],
                     "image_blobs": info["image_blobs"], "raw_payload_bytes": raw, "raw_field_bytes": info["field_bytes"],
                     "storage": storage, "compacted_runs": stats["compacted_runs"], "compression_ratio": round(raw / total, 3),
-                    "oracle_check": {"substring": sub, "token_boundary": naive, "kura_rule": exact},
+                    "oracle_check": {"substring": sub, "token_boundary": naive, "dozo_rule": exact},
                     "queries": results, "loads": loads, "failures": failures,
                     "latency_note": "medians on the host that ran this; indicative only",
                 }, indent=2))

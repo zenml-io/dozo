@@ -14,7 +14,7 @@ compaction disabled, and at checkpoints measures:
     `CURRENT` or from each run's `routes` extent; trace ids here rise monotonically, so each
     run covers its own range and few frames are read)
 
-    uv run scripts/bench_manifest_scale.py [--bin .cache/.bin/kura] [--traces-per-run 3000]
+    uv run scripts/bench_manifest_scale.py [--bin .cache/.bin/dozo] [--traces-per-run 3000]
 """
 import argparse
 import json
@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _ap = argparse.ArgumentParser(description=__doc__)
-_ap.add_argument("--bin", default=".cache/.bin/kura")
+_ap.add_argument("--bin", default=".cache/.bin/dozo")
 _ap.add_argument("--data-dir", default=None, help="Scratch data dir (default: fresh temp dir)")
 _ap.add_argument("--traces-per-run", type=int, default=3000)
 _ap.add_argument("--commit-clients", type=int, default=8, help="Concurrent clients for the commits/s probe")
@@ -36,7 +36,7 @@ _ap.add_argument("--port", type=int, default=18140)
 _ap.add_argument("--results", default=None)
 _args = _ap.parse_args()
 BIN = _args.bin
-DATA = Path(_args.data_dir or tempfile.mkdtemp(prefix="kura-manifest-scale-"))
+DATA = Path(_args.data_dir or tempfile.mkdtemp(prefix="dozo-manifest-scale-"))
 TRACES_PER_RUN = _args.traces_per_run
 CHECKPOINTS = [1, 10, 50, 100, 200, 400, 800, 1200]
 PORT = _args.port
@@ -112,7 +112,7 @@ try:
             runs += 1
             big_runs += 1
         build_s = time.perf_counter() - t_build
-        cur = (DATA / "kura" / "CURRENT").stat().st_size
+        cur = (DATA / "dozo" / "CURRENT").stat().st_size
         live_at_measure = runs
         commit = []
         for j in range(5):

@@ -38,7 +38,7 @@ def test_missing_metric_fails_and_best_takes_minimum() -> None:
 
 
 def test_flatten_and_render() -> None:
-    v2 = {"storage": {"total_object_bytes": 2_000_000}, "queries": [{"label": "q", "kura_count_ms": 1, "kura_top20_ms": 2}]}
+    v2 = {"storage": {"total_object_bytes": 2_000_000}, "queries": [{"label": "q", "dozo_count_ms": 1, "dozo_top20_ms": 2}]}
     p1 = {"total_mb": 1.0, "queries": [{"keyword": "rare", "count_ms": 3, "count_top20_ms": 4}]}
     m = br.flatten(v2, p1)
     assert m["storage_bytes/phase1"] == 1024 * 1024 and m["ms/phase1/top20/rare"] == 4.0

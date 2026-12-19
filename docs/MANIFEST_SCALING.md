@@ -31,7 +31,7 @@ compacted run's. At each checkpoint the script measures:
 - **Cold lookup:** stop the server, start it again, then time the first lookup of a trace no
   earlier probe read. After #17 the server must first load the Bloom frames of the runs whose
   `[min..max]` trace-id range can hold the trace and whose frame is not cached yet (one small
-  range read per run, 64 at a time; a background prefetch also starts after `Kura::open`).
+  range read per run, 64 at a time; a background prefetch also starts after `Dozo::open`).
   Before #17 the filters arrive with `CURRENT`.
 - **Restart:** time from starting the process to `GET /v1/healthz` answering, which includes
   reading and parsing `CURRENT`.
@@ -143,5 +143,5 @@ older binary shrink gradually, as old runs are rewritten or expire.
    same trade-off as an LSM's higher levels.
 
 Option 2 touches the `CURRENT` CAS, retirement and GC paths, so it would need the TLA+ model in
-`formal/` updated and re-checked (see `.agents/skills/verify-kura-manifest-protocol`). A concrete
+`formal/` updated and re-checked (see `.agents/skills/verify-dozo-manifest-protocol`). A concrete
 proposal is in [`MANIFEST_V3.md`](MANIFEST_V3.md) (design only, not implemented).

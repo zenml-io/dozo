@@ -2,7 +2,7 @@
 
 Status: **proposal, nothing implemented.** This is an on-disk and protocol change, so it needs
 review, a TLA+ update checked with `everystate 0.4.2`, and only then code.
-Scope: `kura-engine/src/{catalog.rs, engine.rs, store.rs, local_store.rs}` and `formal/`.
+Scope: `dozo-engine/src/{catalog.rs, engine.rs, store.rs, local_store.rs}` and `formal/`.
 
 Update (issue #17): the Bloom half of this problem is solved without a segmented manifest. New
 runs keep their Bloom filters in their own `.krun` object, so a `RunRef` costs ~0.8 KB of
@@ -309,8 +309,8 @@ so the NVMe disk cache can make restarts zero-GET (phase 5).
 
 ## 10. TLA+ changes required before implementation
 
-To be added to `formal/KuraManifestProtocol.tla` and checked with
-`everystate -workers 4 -deadlock -config formal/KuraManifestProtocol.cfg formal/KuraManifestProtocol.tla`.
+To be added to `formal/DozoManifestProtocol.tla` and checked with
+`everystate -workers 4 -deadlock -config formal/DozoManifestProtocol.cfg formal/DozoManifestProtocol.tla`.
 
 **Constants:** `Segments` (segment ids, e.g. 3), `Formats == {2, 3}`.
 
@@ -358,7 +358,7 @@ trusted: GC protecting root keys only, and "segment 404 means empty segment".
 
 ## 11. Phased plan (small PRs)
 
-Every PR touching the covered files follows `.agents/skills/verify-kura-manifest-protocol`, runs
+Every PR touching the covered files follows `.agents/skills/verify-dozo-manifest-protocol`, runs
 `cargo test --locked`, and adds code in new modules (`catalog.rs` and `engine.rs` are over the
 1,000-line limit and may not grow).
 
@@ -404,7 +404,7 @@ Every PR touching the covered files follows `.agents/skills/verify-kura-manifest
 
 ## 13. Things found in the current tree that affect this work
 
-- PR `#39` (Issue `#8`) synced `formal/KuraManifestProtocol.tla` to `ac88cd2` (covering annotations,
+- PR `#39` (Issue `#8`) synced `formal/DozoManifestProtocol.tla` to `ac88cd2` (covering annotations,
   `recent_ops`, `revoked_run_ids`, `replace_runs_and_annotations`, `#29`'s zero-match GDPR
   `fencing_cas`, and `#30`'s delayed-PUT grace floor) and added a SHA-256 content-digest guard
   (`scripts/check_manifest_sync.py`) in CI. Phase 1 builds v3 directly on top of that synced spec.

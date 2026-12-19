@@ -29,16 +29,16 @@ CHECKED_SUFFIXES = (b".rs", b".py")
 # path -> line count when the rule was introduced. Never add entries or raise numbers:
 # split the file instead. Delete an entry once its file is at or under MAX_LINES.
 BASELINE: dict[str, int] = {
-    "kura-engine/src/engine.rs": 6462,
-    "kura-engine/src/run.rs": 2329,
-    "kura-engine/src/catalog.rs": 2282,
-    "kura-engine/src/aggregate.rs": 1664,
-    "kura-engine/src/search.rs": 1640,
-    "kura-engine/src/trajectory.rs": 1364,
-    "kura-engine/src/query.rs": 1312,
-    "kura-engine/src/index.rs": 1147,
-    "src/kura_bench/generator.py": 1049,
-    "src/kura_bench/cli.py": 1034,
+    "dozo-engine/src/engine.rs": 6462,
+    "dozo-engine/src/run.rs": 2329,
+    "dozo-engine/src/catalog.rs": 2282,
+    "dozo-engine/src/aggregate.rs": 1664,
+    "dozo-engine/src/search.rs": 1640,
+    "dozo-engine/src/trajectory.rs": 1364,
+    "dozo-engine/src/query.rs": 1312,
+    "dozo-engine/src/index.rs": 1147,
+    "src/dozo_bench/generator.py": 1049,
+    "src/dozo_bench/cli.py": 1034,
 }
 
 
