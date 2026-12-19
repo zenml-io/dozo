@@ -1,6 +1,6 @@
 # Experiment: Kura's Bloom codec in Rattle
 
-Status (2026-12-19): **Step 1 complete** — the Rattle compiler (`3237c149`) bootstrapped end-to-end on Modal (`zenml-io` / `dev`) in 2h 21m and is saved on the `rattle-toolchain` Volume. Next step: Step 2 (`modal_rattle.py::check` on unchanged `src/main.rs`).
+Status (2026-12-19): **Step 2 complete** — unchanged `src/main.rs` compiled, passed Rattle's Rust-dialect memory-safety verdict (`Checking the verdict of //:bloom` in 2s), ran under Modal's gVisor, and matched `expected.txt` byte-for-byte with **zero edits**. Next step: Step 3 (real contract on `decode_bloom_frame` in `.rt`).
 
 ## What this is
 
@@ -55,11 +55,14 @@ uv run --no-project --with modal modal run -e dev experiments/rattle_bloom/modal
 
 `bootstrap` asks for 16 cores and 64 GiB (with `JOBS=12` pinned for Stage 1 and an 8-hour timeout) and saves the compiler to the Volume `rattle-toolchain`, under the Rattle commit it was built from. A healthy bootstrap can print nothing for an hour. `check` persists Bazel's disk cache on the Volume even on compile failure, prints the program's output, and checks whether it matches `expected.txt`.
 
-Verified on Modal (`zenml-io` / `dev`): `preflight` and `bootstrap` both ran cleanly under Modal's gVisor (`Linux 4.19.0-gvisor`, AVX2 present). One gVisor quirk to know: `/proc/meminfo` reports the host's RAM (~325 GiB) rather than the container's limit, which would make `bootstrap/steps.sh` launch too many parallel Stage 1 jobs without `JOBS=12`. `check` (Bazel's sandbox under gVisor) is being tested next.
+Verified on Modal (`zenml-io` / `dev`): `preflight`, `bootstrap`, and `check` all run cleanly under Modal's gVisor (`Linux 4.19.0-gvisor`, AVX2 present). Two gVisor quirks to know:
+- `/proc/meminfo` reports the host's RAM (~325 GiB) rather than the container's limit, which would make `bootstrap/steps.sh` launch too many parallel Stage 1 jobs without `JOBS=12`.
+- Bazel's `linux-sandbox` fails on `mount /sys: Operation not permitted` under gVisor, so `modal_rattle.py` passes `--spawn_strategy=local` (Modal's gVisor container is already the sandbox).
 
 ## Where it stands
 
-- **2026-12-19 (Modal `zenml-io` / `dev`, `ap-CShiaqek2ZtGIYztD7RBDJ`):** Full 5-stage bootstrap succeeded end-to-end on the first run in **2h 21m** (12:43–15:04 CET; Stage 0 took 12m 25s, Stage 1 finished at 14:23 CET, Stages 2–5 took 41m). Stage 4 and Stage 5 matched byte-for-byte (`sha256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`). Saved to Modal Volume `rattle-toolchain` at `/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle` (111,869,920 bytes). Zero gVisor syscall issues during Stages 2–5.
+- **2026-12-19 — Step 2 (`ap-ahwF6r2sps5EU4qSsfKucJ`):** Ran `modal_rattle.py::check` on `src/main.rs` **completely unchanged** (after fixing two build-harness snags: removing Rattle's internal `--@rules_rust//rust/toolchain/channel=nightly` flag from `.bazelrc` and passing `--spawn_strategy=local` for gVisor). Every Rust stdlib method we suspected might be missing (`split_at_checked`, `is_multiple_of`, `div_ceil`, `f64::round`, `std::f64::consts::LN_2`, `chunks_exact`, `strip_prefix`, `split_first`, `try_into`, `find_map`, `format!("thread-{i:06}")`) compiled and passed Rattle's memory-safety verdict (`Checking the verdict of //:bloom` took 2s; cold build including Rattle's `std` proofs took 238.7s total and is now cached on the Volume). Running `bazel-bin/bloom` exited 0 and **matched `expected.txt` byte-for-byte**. Zero source edits needed in Step 2.
+- **2026-12-19 — Step 1 (`ap-CShiaqek2ZtGIYztD7RBDJ`):** Full 5-stage bootstrap succeeded end-to-end on the first run in **2h 21m** (12:43–15:04 CET; Stage 0 took 12m 25s, Stage 1 finished at 14:23 CET, Stages 2–5 took 41m). Stage 4 and Stage 5 matched byte-for-byte (`sha256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`). Saved to Modal Volume `rattle-toolchain` at `/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle` (111,869,920 bytes). Zero gVisor syscall issues during Stages 2–5.
 - Earlier attempt (2026-12-18): a bootstrap in a 4-core, 15 GiB cloud container finished Stage 0 in 13.5 minutes, then was killed partway through Stage 1 when the idle container restarted. Lesson: run detached on a machine that does not recycle on idle (`modal run --detach`).
 - Bazel's default download host (`releases.bazel.build`) worked directly on Modal (`bazel 9.3.1`). In restricted containers where `bcr.bazel.build` / `releases.bazel.build` are blocked, use `BAZELISK_BASE_URL=https://github.com/bazelbuild/bazel/releases/download` and `--registry=https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/main/`.
 - Rattle is pinned at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`.

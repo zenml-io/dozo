@@ -113,14 +113,16 @@ def build_and_run(target: str = "//:bloom") -> str:
     COMPILER.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SAVED, COMPILER)
     # Keeps Bazel's results (the standard library's proofs take minutes) between runs, even if //:bloom fails.
+    # Modal's gVisor forbids `mount /sys` inside Bazel's linux-sandbox, so use local spawn strategy.
     cache = VOLUME_DIR / RATTLE_COMMIT / "bazel-cache"
     cache.mkdir(parents=True, exist_ok=True)
+    bazel_flags = f"--spawn_strategy=local --disk_cache={cache}"
     try:
-        run(f"bazel build --disk_cache={cache} {target}", cwd=EXPERIMENT)
+        run(f"bazel build {bazel_flags} {target}", cwd=EXPERIMENT)
     finally:
         volume.commit()
     done = subprocess.run(
-        ["bash", "-c", f"bazel run --disk_cache={cache} {target}"], cwd=EXPERIMENT, capture_output=True, text=True
+        ["bash", "-c", f"bazel run {bazel_flags} {target}"], cwd=EXPERIMENT, capture_output=True, text=True
     )
     expected = pathlib.Path(EXPERIMENT, "expected.txt").read_text()
     verdict = "MATCHES expected.txt" if done.stdout == expected else "DIFFERS from expected.txt"
