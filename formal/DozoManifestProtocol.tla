@@ -12,7 +12,7 @@
 \*   - Multi-generation reader pins (`Weak<Manifest>`) & read-only replica polling lag
 \*   - Safe non-recursive orphan GC over `runs/` AND `annotations/` with pre-delete fencing CAS
 \*
-\* Synced to commit: 441c6e7a1bc6af46f8192cb30c0bfaf2bef1c750
+\* Synced to commit: fb3b94be0b7b783d681475f8abf081d1bac62edd
 \* Covered-files digest (SHA-256): bb33ba5a1a255475ffc599648feb579d67e93adef74439ba32c949f41397bb20
 \*   (dozo-engine/src/{catalog.rs, engine.rs, local_store.rs, store.rs}; machine-checked by
 \*   `uv run scripts/check_manifest_sync.py`, which recomputes the digest and must match SKILL.md)
