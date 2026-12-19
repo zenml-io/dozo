@@ -1,6 +1,92 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_and, bit_or, eqb, false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌,
+    ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌≡◌, ◌≤◌
+from Rattle.bloom.crate.needs use
+    decode_bloom_frame-returns-clause-round_trip-goal,
+    decode_bloom_frame-returns-in_err-thread-clause-round_trip-goal,
+    decode_bloom_frame-returns-then-not-is_empty-clause-round_trip-goal,
+    round_trip_no_false_negatives-might_contain_bytes-requires-goal,
+    round_trip_no_false_negatives-might_contain_bytes-then-might_contain_bytes-requires-goal,
+    round_trip_no_false_negatives-returns-goal
+from Rattle.bloom.specs use encode_filter_spec
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from native.Bits use bit_and-two-pow, digit_laws, test_bit, two-pow-pos
+from native.List use drop-append, drop_left, elements, get_or, lengths, set, take-append, take_left
+from std.List use append-nil, append_assoc
 
-pub ruleset default_tactic = (auto)
+pub of_little_endian-little_endian-4 : (n : ℕ) → n < 2 ^ 32 → of_little_endian (little_endian 4 n) ≡ n
+of_little_endian-little_endian-4 n h = omega
+
+pub ruleset default_tactic = (
+    auto,
+    with_elements,
+    with_lists,
+    with_powers,
+    elements,
+    lengths,
+    digit_laws,
+    bit_and-two-pow,
+    two-pow-pos,
+    append-nil,
+    append_assoc,
+    take_left,
+    drop_left,
+    take-append,
+    drop-append,
+    of_little_endian-little_endian-4
+)
+
+pub decode_bloom_frame-returns-in_err-thread-clause-round_trip {𝓁} :
+    decode_bloom_frame-returns-in_err-thread-clause-round_trip-goal {𝓁}
+decode_bloom_frame-returns-in_err-thread-clause-round_trip known blooms valid raw_eq =
+    let h1 = known.take_filter-trace.ensures.round_trip blooms.trace (encode_filter_spec blooms.thread) in
+    let h2 = known.take_filter-thread.ensures.round_trip blooms.thread [] in
+    grind (default_tactic, h1, h2)
+
+pub decode_bloom_frame-returns-then-not-is_empty-clause-round_trip {𝓁} :
+    decode_bloom_frame-returns-then-not-is_empty-clause-round_trip-goal {𝓁}
+decode_bloom_frame-returns-then-not-is_empty-clause-round_trip known blooms valid raw_eq =
+    let h1 = known.take_filter-trace.ensures.round_trip blooms.trace (encode_filter_spec blooms.thread) in
+    let h2 = known.take_filter-thread.ensures.round_trip blooms.thread [] in
+    grind (default_tactic, h1, h2)
+
+pub decode_bloom_frame-returns-clause-round_trip {𝓁} :
+    decode_bloom_frame-returns-clause-round_trip-goal {𝓁}
+decode_bloom_frame-returns-clause-round_trip known blooms valid raw_eq =
+    let h1 = known.take_filter-trace.ensures.round_trip blooms.trace (encode_filter_spec blooms.thread) in
+    let h2 = known.take_filter-thread.ensures.round_trip blooms.thread [] in
+    grind (default_tactic, h1, h2)
+
+pub round_trip_no_false_negatives-might_contain_bytes-requires {𝓁} :
+    round_trip_no_false_negatives-might_contain_bytes-requires-goal {𝓁}
+round_trip_no_false_negatives-might_contain_bytes-requires known =
+    let rt = known.decode_bloom_frame.ensures.round_trip
+        (record { trace = known.borrow-insert_bytes.new; thread = known.borrow-insert_bytes-2.new }) in
+    grind (default_tactic, rt)
+
+pub round_trip_no_false_negatives-might_contain_bytes-then-might_contain_bytes-requires {𝓁} :
+    round_trip_no_false_negatives-might_contain_bytes-then-might_contain_bytes-requires-goal {𝓁}
+round_trip_no_false_negatives-might_contain_bytes-then-might_contain_bytes-requires known =
+    let rt = known.decode_bloom_frame.ensures.round_trip
+        (record { trace = known.borrow-insert_bytes.new; thread = known.borrow-insert_bytes-2.new }) in
+    grind (default_tactic, rt)
+
+pub round_trip_no_false_negatives-returns {𝓁} :
+    round_trip_no_false_negatives-returns-goal {𝓁}
+round_trip_no_false_negatives-returns known =
+    let rt = known.decode_bloom_frame.ensures.round_trip
+        (record { trace = known.borrow-insert_bytes.new; thread = known.borrow-insert_bytes-2.new }) in
+    elim known.match-decode_bloom_frame.branch [
+        inl way ↦ elim way.after-if-might_contain_bytes.branch [
+            inl ok ↦ grind (default_tactic, rt)
+          | inr bad ↦ elim bad.not-then-might_contain_bytes.branch [
+                inl _ ↦ grind (default_tactic, rt)
+              | inr _ ↦ grind (default_tactic, rt)
+            ]
+        ]
+      | inr err ↦ grind (default_tactic, rt)
+    ]

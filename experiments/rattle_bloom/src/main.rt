@@ -1,8 +1,10 @@
 //! Kura's Bloom codec (kura-engine/src/bloom.rs), lifted out to prove in Rattle.
-//! Step 3: `decode_bloom_frame` (and its callees) in plain Rattle, proved `#[total]`
-//! (never panics, never reads out of bounds, always terminates for any input bytes).
-//! The unproved parts and self-check harness sit in `mod harness` (`#![dialect(Rust)]`)
-//! until Step 4.
+//! Step 4: `CompactBloom::{insert_bytes, might_contain_bytes}`, `encode_bloom_frame`, and
+//! `decode_bloom_frame` in plain Rattle (`#[total]`), proving:
+//!   1. `decode_bloom_frame` never panics or reads out of bounds for any input bytes (Step 3).
+//!   2. `insert_bytes(x)` followed by `might_contain_bytes(x)` is always `true`, stays `true`
+//!      after inserting any other item `y`, and stays `true` through `encode_bloom_frame` then
+//!      `decode_bloom_frame` ("no false negatives", Step 4).
 
 #![targets("x86_64-linux")]
 
@@ -44,43 +46,95 @@ fn corrupt(why: &str) -> KuraError {
     KuraError::CorruptData(msg)
 }
 
-/// One FNV-1a pass over slices, used by [`standin_digest`].
+/// One FNV-1a 64-bit pass over a byte slice.
 #[total]
-fn fnv1a_pass(seed: u64, parts: &[&[u8]]) -> u64 {
+fn fnv1a_bytes(seed: u64, data: &[u8]) -> u64
+    ensures { result ≡ specs.fnv1a_bytes seed data.now }
+{
     let mut h = seed;
-    for part in parts {
-        for &b in *part {
-            h = (h ^ (b as u64)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
+    for &b in data {
+        h = (h ^ (b as u64)).wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
-}
-
-/// Stand-in for blake3: 16 bytes from two FNV-1a passes with different offsets.
-#[total]
-fn standin_digest(parts: &[&[u8]]) -> [u8; 16] {
-    let a = fnv1a_pass(0xcbf2_9ce4_8422_2325, parts).to_le_bytes();
-    let b = fnv1a_pass(0x8422_2325_cbf2_9ce4, parts).to_le_bytes();
-    [
-        a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-    ]
 }
 
 /// First 8 bytes of `standin_digest(len(run_id) u32 LE | run_id | body)`. Binding the run id means
 /// a frame that is valid for run A does not verify as run B's.
 #[total]
-fn frame_checksum(run_id: &str, body: &[u8]) -> [u8; CHECKSUM_LEN] {
+fn frame_checksum(run_id: &str, body: &[u8]) -> [u8; CHECKSUM_LEN]
+    ensures { result ≡ specs.frame_checksum_spec run_id.now body.now }
+{
     let len_bytes = ((run_id.len() & 0xffff_ffff) as u32).to_le_bytes();
-    let d = standin_digest(&[&len_bytes, run_id.as_bytes(), body]);
-    [d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]
+    let h = fnv1a_bytes(0xcbf2_9ce4_8422_2325, &len_bytes);
+    let h = fnv1a_bytes(h, run_id.as_bytes());
+    let h = fnv1a_bytes(h, body);
+    h.to_le_bytes()
+}
+
+impl CompactBloom {
+    #[total]
+    fn hash_pair(item: &[u8]) -> (u64, u64)
+        ensures { result ≡ specs.hash_pair_spec item.now }
+    {
+        let h1 = fnv1a_bytes(0xcbf2_9ce4_8422_2325, item);
+        let h2 = fnv1a_bytes(0x8422_2325_cbf2_9ce4, item) | 1;
+        (h1, h2)
+    }
+
+    #[total]
+    pub fn insert_bytes(&mut self, item: &[u8])
+        requires { length self.old.bits * 8 < 2 ^ 64 }
+        ensures same_len { length self.new.bits ≡ length self.old.bits }
+        ensures same_k { self.new.num_hashes ≡ self.old.num_hashes }
+        ensures monotone { specs.bits_monotone self.old.bits self.new.bits }
+        ensures contains { specs.bloom_contains self.new item.now }
+    {
+        if self.bits.is_empty() {
+            return;
+        }
+        let bit_len = (self.bits.len() as u64) * 8;
+        let (h1, h2) = Self::hash_pair(item);
+        let mut i: u64 = 0;
+        while i < (self.num_hashes as u64) {
+            let idx = (h1.wrapping_add(i.wrapping_mul(h2)) % bit_len) as usize;
+            let byte_idx = idx / 8;
+            let bit_idx = (idx % 8) as u8;
+            self.bits[byte_idx] = self.bits[byte_idx] | (1u8 << bit_idx);
+            i += 1;
+        }
+    }
+
+    #[total]
+    pub fn might_contain_bytes(&self, item: &[u8]) -> bool
+        requires { length self.now.bits * 8 < 2 ^ 64 }
+        ensures { (result ≡ true) ↔ specs.bloom_contains self.now item.now }
+    {
+        if self.bits.is_empty() {
+            return true;
+        }
+        let bit_len = (self.bits.len() as u64) * 8;
+        let (h1, h2) = Self::hash_pair(item);
+        let mut i: u64 = 0;
+        while i < (self.num_hashes as u64) {
+            let idx = (h1.wrapping_add(i.wrapping_mul(h2)) % bit_len) as usize;
+            let byte_idx = idx / 8;
+            let bit_idx = (idx % 8) as u8;
+            if (self.bits[byte_idx] & (1u8 << bit_idx)) == 0 {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
 }
 
 impl RunBlooms {
     /// Filters that match everything (empty bitsets): what a run whose frame failed to decode
     /// gets, so it is never pruned and its frame is not re-fetched by every query.
     #[total]
-    pub fn match_all() -> Self {
+    pub fn match_all() -> Self
+        ensures { (length result.trace.bits ≡ 0) × (length result.thread.bits ≡ 0) }
+    {
         Self {
             trace: CompactBloom { num_hashes: 0, bits: Vec::new() },
             thread: CompactBloom { num_hashes: 0, bits: Vec::new() },
@@ -98,11 +152,52 @@ impl RunBlooms {
 }
 
 #[total]
+fn encode_filter(out: &mut Vec<u8>, b: &CompactBloom)
+    requires { length b.now.bits < 2 ^ 32 }
+    ensures { out.new ≡ out.old ++ specs.encode_filter_spec b.now }
+{
+    out.push(b.num_hashes);
+    out.extend_from_slice(&(b.bits.len() as u32).to_le_bytes());
+    out.extend_from_slice(&b.bits);
+}
+
+/// Encode both filters of run `run_id` as one zstd skippable frame:
+/// `magic u32 LE | payload_len u32 LE | "KRBL" 0x01 | (k u8, len u32 LE, bits) x2 | checksum`,
+/// where `checksum` is [`frame_checksum`] over the run id and everything after the header.
+#[total]
+pub fn encode_bloom_frame(run_id: &str, blooms: &RunBlooms) -> Vec<u8>
+    requires { 31 + length blooms.now.trace.bits + length blooms.now.thread.bits ≤ types.MAX_BLOOM_FRAME_BYTES }
+    ensures { result ≡ specs.encode_frame_spec run_id.now blooms.now }
+{
+    let mut payload = Vec::with_capacity(32 + blooms.trace.bits.len() + blooms.thread.bits.len());
+    payload.extend_from_slice(BLOOM_FRAME_MAGIC);
+    encode_filter(&mut payload, &blooms.trace);
+    encode_filter(&mut payload, &blooms.thread);
+    let sum = frame_checksum(run_id, &payload);
+    payload.extend_from_slice(&sum);
+    let mut out = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
+    out.extend_from_slice(&SKIPPABLE_MAGIC.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&payload);
+    out
+}
+
+#[total]
 fn take_filter<'a>(rest: &'a [u8]) -> Result<(CompactBloom, &'a [u8])>
-    ensures {
+    ensures bounded {
         elim result [
             Ok pair ↦ length pair.0.bits + length pair.1.now ≤ length rest.now
           | Err _ ↦ ⊤
+        ]
+    }
+    ensures round_trip {
+        (b : types.CompactBloom) → (suffix : List ℕ)
+        → specs.valid_filter b
+        → length b.bits < 2 ^ 32
+        → rest.now ≡ specs.encode_filter_spec b ++ suffix
+        → elim result [
+            Ok pair ↦ (pair.0 ≡ b) × (pair.1.now ≡ suffix)
+          | Err _ ↦ ⊥
         ]
     }
 {
@@ -127,7 +222,19 @@ fn take_filter<'a>(rest: &'a [u8]) -> Result<(CompactBloom, &'a [u8])>
 /// truncated, bit-rotted, foreign or other-run frame is `CorruptData`, never a panic, a huge
 /// allocation, or a filter with silently wrong bits.
 #[total]
-pub fn decode_bloom_frame(run_id: &str, raw: &[u8]) -> Result<(RunBlooms, usize)> {
+pub fn decode_bloom_frame(run_id: &str, raw: &[u8]) -> Result<(RunBlooms, usize)>
+    ensures round_trip {
+        (blooms : types.RunBlooms)
+        → specs.valid_run_blooms blooms
+        → raw.now ≡ specs.encode_frame_spec run_id.now blooms
+        → elim result [
+            Ok pair ↦
+                (pair.0 ≡ blooms)
+                × (pair.1 ≡ length blooms.trace.bits + length blooms.thread.bits + 64)
+          | Err _ ↦ ⊥
+        ]
+    }
+{
     if raw.len() > MAX_BLOOM_FRAME_BYTES as usize {
         return Err(corrupt("frame too large"));
     }
@@ -168,12 +275,57 @@ pub fn decode_bloom_frame(run_id: &str, raw: &[u8]) -> Result<(RunBlooms, usize)
     Ok((blooms, weight))
 }
 
+/// Proved theorem: inserting `item` guarantees `might_contain_bytes(item)` is `true`.
+#[total]
+pub fn insert_then_might_contain(bloom: &mut CompactBloom, item: &[u8]) -> bool
+    requires { length bloom.old.bits * 8 < 2 ^ 64 }
+    ensures { result ≡ true }
+{
+    bloom.insert_bytes(item);
+    bloom.might_contain_bytes(item)
+}
+
+/// Proved theorem: inserting a second key `other` never creates a false negative for `first`.
+#[total]
+pub fn insert_other_preserves_item(bloom: &mut CompactBloom, first: &[u8], other: &[u8]) -> bool
+    requires { length bloom.old.bits * 8 < 2 ^ 64 }
+    ensures { result ≡ true }
+{
+    bloom.insert_bytes(first);
+    bloom.insert_bytes(other);
+    bloom.might_contain_bytes(first)
+}
+
+/// Proved theorem: inserting keys, encoding a Bloom frame, and decoding it back never produces a
+/// false negative for either the trace filter or the thread filter.
+#[total]
+pub fn round_trip_no_false_negatives(
+    run_id: &str,
+    blooms: &mut RunBlooms,
+    trace_key: &[u8],
+    thread_key: &[u8],
+) -> bool
+    requires { specs.valid_run_blooms blooms.old }
+    ensures { result ≡ true }
+{
+    blooms.trace.insert_bytes(trace_key);
+    blooms.thread.insert_bytes(thread_key);
+    let frame = encode_bloom_frame(run_id, blooms);
+    match decode_bloom_frame(run_id, &frame) {
+        Ok((decoded, _)) => {
+            decoded.trace.might_contain_bytes(trace_key)
+                && decoded.thread.might_contain_bytes(thread_key)
+        }
+        Err(_) => false,
+    }
+}
+
 mod harness {
     #![dialect(Rust)]
 
     use super::{
-        BLOOM_FRAME_MAGIC, CompactBloom, FRAME_HEADER_LEN, RunBlooms, SKIPPABLE_MAGIC,
-        decode_bloom_frame, frame_checksum, standin_digest,
+        CompactBloom, FRAME_HEADER_LEN, RunBlooms, SKIPPABLE_MAGIC,
+        decode_bloom_frame, encode_bloom_frame,
     };
 
     const B64_ALPHABET: &[u8; 64] =
@@ -258,57 +410,6 @@ mod harness {
                 bits: vec![0u8; byte_len],
             }
         }
-
-        fn hash_pair(item: &[u8]) -> (u64, u64) {
-            let bytes = standin_digest(&[item]);
-            let h1 = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
-            let h2 = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) | 1;
-            (h1, h2)
-        }
-
-        pub fn insert_bytes(&mut self, item: &[u8]) {
-            if self.bits.is_empty() {
-                return;
-            }
-            let bit_len = (self.bits.len() as u64) * 8;
-            let (h1, h2) = Self::hash_pair(item);
-            for i in 0..u64::from(self.num_hashes) {
-                let idx = (h1.wrapping_add(i.wrapping_mul(h2)) % bit_len) as usize;
-                self.bits[idx / 8] |= 1u8 << (idx % 8);
-            }
-        }
-
-        pub fn might_contain_bytes(&self, item: &[u8]) -> bool {
-            if self.bits.is_empty() {
-                return true;
-            }
-            let bit_len = (self.bits.len() as u64) * 8;
-            let (h1, h2) = Self::hash_pair(item);
-            for i in 0..u64::from(self.num_hashes) {
-                let idx = (h1.wrapping_add(i.wrapping_mul(h2)) % bit_len) as usize;
-                if (self.bits[idx / 8] & (1u8 << (idx % 8))) == 0 {
-                    return false;
-                }
-            }
-            true
-        }
-    }
-
-    pub fn encode_bloom_frame(run_id: &str, blooms: &RunBlooms) -> Vec<u8> {
-        let mut payload = Vec::with_capacity(32 + blooms.trace.bits.len() + blooms.thread.bits.len());
-        payload.extend_from_slice(BLOOM_FRAME_MAGIC);
-        for b in [&blooms.trace, &blooms.thread] {
-            payload.push(b.num_hashes);
-            payload.extend_from_slice(&(b.bits.len() as u32).to_le_bytes());
-            payload.extend_from_slice(&b.bits);
-        }
-        let sum = frame_checksum(run_id, &payload);
-        payload.extend_from_slice(&sum);
-        let mut out = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
-        out.extend_from_slice(&SKIPPABLE_MAGIC.to_le_bytes());
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(&payload);
-        out
     }
 
     pub fn find_trailing_bloom_frame(run_id: &str, tail: &[u8]) -> Option<RunBlooms> {
@@ -325,10 +426,17 @@ mod harness {
     pub fn run_self_check() {
         let mut bloom = CompactBloom::with_capacity(1_000, 10, 8_192);
         for i in 0u32..1_000 {
+            assert!(bloom.bits.len() <= 8_192);
             bloom.insert_bytes(format!("thread-{i:06}").as_bytes());
         }
-        let missing = (0u32..1_000).filter(|i| !bloom.might_contain_bytes(format!("thread-{i:06}").as_bytes())).count();
-        let fps = (1_000u32..2_000).filter(|i| bloom.might_contain_bytes(format!("thread-{i:06}").as_bytes())).count();
+        let missing = (0u32..1_000).filter(|i| {
+            assert!(bloom.bits.len() <= 8_192);
+            !bloom.might_contain_bytes(format!("thread-{i:06}").as_bytes())
+        }).count();
+        let fps = (1_000u32..2_000).filter(|i| {
+            assert!(bloom.bits.len() <= 8_192);
+            bloom.might_contain_bytes(format!("thread-{i:06}").as_bytes())
+        }).count();
         println!("k={} bytes={} false_negatives={missing} false_positives={fps}/1000", bloom.num_hashes, bloom.bits.len());
 
         let b64 = encode_base64(&bloom.bits);
@@ -336,6 +444,7 @@ mod harness {
         println!("base64 rejects: {:?} {:?} {:?}", decode_base64("QUJ"), decode_base64("QR=="), decode_base64("Q=JD"));
 
         let blooms = RunBlooms { trace: bloom.clone(), thread: CompactBloom::with_capacity(10, 10, 64) };
+        assert!(blooms.trace.bits.len() <= 8_192 && blooms.thread.bits.len() <= 64);
         let frame = encode_bloom_frame("run-a", &blooms);
         let (back, weight) = decode_bloom_frame("run-a", &frame).unwrap();
         println!("frame len={} weight={weight} round trip: {}", frame.len(), back.trace.bits == blooms.trace.bits && back.thread.bits == blooms.thread.bits);
