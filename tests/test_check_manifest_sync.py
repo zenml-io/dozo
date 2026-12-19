@@ -117,10 +117,10 @@ def test_missing_and_malformed_fields_are_reported(repo: tuple[Path, str]) -> No
 
 def test_covered_change_without_updating_digest_fails(repo: tuple[Path, str], capsys: pytest.CaptureFixture[str]) -> None:
     root, _ = repo
-    _write(root, "kura-engine/src/catalog.rs", "// changed fencing\n")
+    _write(root, "dozo-engine/src/catalog.rs", "// changed fencing\n")
     _commit(root, "change catalog")
     [msg] = cms.find_problems(root)[0]
-    assert "kura-engine/src/catalog.rs" in msg
+    assert "dozo-engine/src/catalog.rs" in msg
     assert cms.main([], root=root) == 1
     out = capsys.readouterr().out
     assert cms.covered_digest(root) in out and "everystate" in out
@@ -128,14 +128,14 @@ def test_covered_change_without_updating_digest_fails(repo: tuple[Path, str], ca
 
 def test_uncommitted_covered_change_fails_working_tree_but_not_head(repo: tuple[Path, str]) -> None:
     root, _ = repo
-    _write(root, "kura-engine/src/store.rs", "// uncommitted CAS change\n")
+    _write(root, "dozo-engine/src/store.rs", "// uncommitted CAS change\n")
     assert cms.main([], root=root) == 1
     assert cms.main(["--rev", "HEAD"], root=root) == 0
 
 
 def test_covered_change_and_digest_update_in_one_commit_passes(repo: tuple[Path, str]) -> None:
     root, code = repo
-    _write(root, "kura-engine/src/engine.rs", "// new GC path\n")
+    _write(root, "dozo-engine/src/engine.rs", "// new GC path\n")
     _record(root, code)  # provenance may name the parent commit: only the digest is machine-checked
     _commit(root, "change engine and re-verify model in one commit")
     assert cms.find_problems(root)[0] == []
@@ -144,7 +144,7 @@ def test_covered_change_and_digest_update_in_one_commit_passes(repo: tuple[Path,
 def test_squash_merge_deleting_pr_commit_passes(repo: tuple[Path, str]) -> None:
     root, _ = repo
     _git(root, "checkout", "-q", "-b", "pr")
-    _write(root, "kura-engine/src/local_store.rs", "// new lock\n")
+    _write(root, "dozo-engine/src/local_store.rs", "// new lock\n")
     pr_change = _commit(root, "change local store")
     _record(root, pr_change)
     _commit(root, "re-verify model")
@@ -163,7 +163,7 @@ def test_squash_merge_deleting_pr_commit_passes(repo: tuple[Path, str]) -> None:
 
 def test_unrelated_change_passes(repo: tuple[Path, str]) -> None:
     root, _ = repo
-    _write(root, "kura-engine/src/run.rs", "// unrelated\n")
+    _write(root, "dozo-engine/src/run.rs", "// unrelated\n")
     _write(root, "docs/notes.md", "docs\n")
     _commit(root, "unrelated")
     assert cms.find_problems(root)[0] == []
@@ -172,5 +172,5 @@ def test_unrelated_change_passes(repo: tuple[Path, str]) -> None:
 def test_read_failure_returns_2(repo: tuple[Path, str]) -> None:
     root, _ = repo
     assert cms.main(["--rev", "no-such-ref"], root=root) == 2
-    (root / "kura-engine/src/engine.rs").unlink()
+    (root / "dozo-engine/src/engine.rs").unlink()
     assert cms.main([], root=root) == 2

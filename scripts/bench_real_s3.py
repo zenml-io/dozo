@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Kura against a real object store (S3, R2, GCS-S3, ...): no proxy, no simulated latency.
+"""Dozo against a real object store (S3, R2, GCS-S3, ...): no proxy, no simulated latency.
 
-Ingests a frozen Phase 1 dataset (`uv run kura-bench generate ...`) into a fresh prefix of a real
+Ingests a frozen Phase 1 dataset (`uv run dozo-bench generate ...`) into a fresh prefix of a real
 bucket, compacts, and measures the four Phase 1 queries plus search count + newest 20 hits:
 
-- cold: a fresh Kura process with no disk cache answers the query once (process start and
+- cold: a fresh Dozo process with no disk cache answers the query once (process start and
   `CURRENT` load are reported separately as `startup_ms`);
 - warm: the same process answers it again (median of `--iterations`).
 
-Object-store cost per query comes from Kura's own counters (`kura_s3_range_gets_total`,
-`kura_s3_range_bytes_total` on `/metrics`), which count every range GET issued on a cache miss.
+Object-store cost per query comes from Dozo's own counters (`dozo_s3_range_gets_total`,
+`dozo_s3_range_bytes_total` on `/metrics`), which count every range GET issued on a cache miss.
 They do not include the `CURRENT` read at process start.
 
-Credentials are read from KURA_S3_ACCESS_KEY / KURA_S3_SECRET_KEY and never printed.
+Credentials are read from DOZO_S3_ACCESS_KEY / DOZO_S3_SECRET_KEY and never printed.
 
-    KURA_S3_ACCESS_KEY=... KURA_S3_SECRET_KEY=... uv run scripts/bench_real_s3.py \\
+    DOZO_S3_ACCESS_KEY=... DOZO_S3_SECRET_KEY=... uv run scripts/bench_real_s3.py \\
         --endpoint https://<account>.r2.cloudflarestorage.com --region auto \\
         --bucket my-bench-bucket --dataset-dir .data/medium
 """
@@ -36,7 +36,7 @@ import httpx
 import pyarrow.parquet as pq
 
 
-class Kura:
+class Dozo:
     def __init__(self, args: argparse.Namespace, prefix: str, log_dir: Path) -> None:
         self.base = f"http://127.0.0.1:{args.port}"
         self.cmd = [
@@ -52,18 +52,18 @@ class Kura:
         """Start a fresh process (empty RAM cache, no disk cache); return ms until ready."""
         self.stop()
         t0 = time.perf_counter()
-        log = open(self.log_dir / "kura.log", "ab")
+        log = open(self.log_dir / "dozo.log", "ab")
         self.proc = subprocess.Popen(self.cmd, stdout=log, stderr=subprocess.STDOUT)
         while True:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"kura exited with code {self.proc.returncode}; see {log.name}")
+                raise RuntimeError(f"dozo exited with code {self.proc.returncode}; see {log.name}")
             try:
                 if self.client.get("/v1/readyz", timeout=2.0).status_code == 200:
                     return (time.perf_counter() - t0) * 1000.0
             except httpx.HTTPError:
                 pass
             if time.perf_counter() - t0 > 120:
-                raise TimeoutError("kura did not become ready")
+                raise TimeoutError("dozo did not become ready")
             time.sleep(0.01)
 
     def stop(self) -> None:
@@ -75,9 +75,9 @@ class Kura:
     def s3_counters(self) -> tuple[int, int]:
         gets = nbytes = 0
         for line in self.client.get("/metrics").text.splitlines():
-            if line.startswith("kura_s3_range_gets_total "):
+            if line.startswith("dozo_s3_range_gets_total "):
                 gets = int(float(line.split()[1]))
-            elif line.startswith("kura_s3_range_bytes_total "):
+            elif line.startswith("dozo_s3_range_bytes_total "):
                 nbytes = int(float(line.split()[1]))
         return gets, nbytes
 
@@ -95,7 +95,7 @@ def result_rows(r: httpx.Response) -> int:
     return 1
 
 
-def ingest(k: Kura, files: list[Path], batch_rows: int = 2_000, max_bytes: int = 32 << 20) -> tuple[int, float]:
+def ingest(k: Dozo, files: list[Path], batch_rows: int = 2_000, max_bytes: int = 32 << 20) -> tuple[int, float]:
     sent = batches = 0
     pending: list[dict[str, Any]] = []
     pending_bytes = 0
@@ -127,21 +127,21 @@ def main() -> None:
     ap.add_argument("--endpoint", required=True)
     ap.add_argument("--bucket", required=True)
     ap.add_argument("--region", default="us-east-1")
-    ap.add_argument("--prefix", default=None, help="Key prefix (default: a fresh kura-bench-<uuid>)")
+    ap.add_argument("--prefix", default=None, help="Key prefix (default: a fresh dozo-bench-<uuid>)")
     ap.add_argument("--reuse", action="store_true", help="Skip ingest: --prefix already holds the dataset")
     ap.add_argument("--dataset-dir", type=Path, default=Path(".data/medium"))
-    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/kura"))
+    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/dozo"))
     ap.add_argument("--port", type=int, default=18198)
     ap.add_argument("--iterations", type=int, default=5)
     ap.add_argument("--results", type=Path, default=None)
     args = ap.parse_args()
-    for var in ("KURA_S3_ACCESS_KEY", "KURA_S3_SECRET_KEY"):
+    for var in ("DOZO_S3_ACCESS_KEY", "DOZO_S3_SECRET_KEY"):
         if not os.environ.get(var):
             raise SystemExit(f"{var} must be set")
 
     manifest = json.loads((args.dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     files = [args.dataset_dir / p for p in manifest["parquet_files"]]
-    prefix = args.prefix or f"kura-bench-{uuid.uuid4().hex[:12]}"
+    prefix = args.prefix or f"dozo-bench-{uuid.uuid4().hex[:12]}"
     trace_id, thread_id = manifest["sample_trace_ids"][0], manifest["sample_thread_ids"][0]
     kw = manifest["fts_keywords"]["rare"]
 
@@ -153,8 +153,8 @@ def main() -> None:
         ("search_count_top20", lambda c: c.post("/v1/search", json={"q": kw, "limit": 20})),
     ]
 
-    with tempfile.TemporaryDirectory(prefix="kura-real-s3-") as tmp:
-        k = Kura(args, prefix, Path(tmp))
+    with tempfile.TemporaryDirectory(prefix="dozo-real-s3-") as tmp:
+        k = Dozo(args, prefix, Path(tmp))
         try:
             out: dict[str, Any] = {"endpoint_host": httpx.URL(args.endpoint).host, "prefix": prefix}
             k.start()

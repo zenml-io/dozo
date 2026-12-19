@@ -14,38 +14,38 @@ OUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "assets"
 # Verified 5-run medians on .data/medium (50,016 spans, 1.27 GB raw, 20 ms S3 RTT), all engines
 # measured on one machine: 4-vCPU Intel Xeon 2.1 GHz / 16 GB cloud VM, VersityGW S3 + Postgres 16,
 # DuckDB 2.0.1, Zenith dd0c71a (+ a one-line FTS temp-dir race fix so compaction completes).
-# Sources: .data/results/kura_5x.json, .data/results/baselines_5x.json.
+# Sources: .data/results/dozo_5x.json, .data/results/baselines_5x.json.
 ENGINES = [
-    ("kura", "Kura", "#0F766E"),
+    ("dozo", "Dozo", "#0F766E"),
     ("parquet", "DuckDB Parquet", "#475569"),
     ("vortex", "DuckDB Vortex", "#94A3B8"),
     ("zenith", "Zenith", "#D97706"),
 ]
 
 COLD_MS = [
-    ("Trace Load (9 spans)", {"kura": 70.7, "parquet": 234.7, "vortex": 142.6, "zenith": 2973.7}),
-    ("Metadata Filter (top-50)", {"kura": 35.2, "parquet": 948.1, "vortex": 358.7, "zenith": 3063.5}),
-    ("FTS Count by Agent", {"kura": 102.4, "parquet": 1366.6, "vortex": 1630.6, "zenith": 3544.2}),
-    ("Thread Reconstruct (135)", {"kura": 86.7, "parquet": 286.4, "vortex": 171.3, "zenith": 3102.7}),
+    ("Trace Load (9 spans)", {"dozo": 70.7, "parquet": 234.7, "vortex": 142.6, "zenith": 2973.7}),
+    ("Metadata Filter (top-50)", {"dozo": 35.2, "parquet": 948.1, "vortex": 358.7, "zenith": 3063.5}),
+    ("FTS Count by Agent", {"dozo": 102.4, "parquet": 1366.6, "vortex": 1630.6, "zenith": 3544.2}),
+    ("Thread Reconstruct (135)", {"dozo": 86.7, "parquet": 286.4, "vortex": 171.3, "zenith": 3102.7}),
 ]
 
 WARM_MS = [
-    ("Trace Load (9 spans)", {"kura": 14.82, "parquet": 68.61, "vortex": 128.61, "zenith": 5.00}),
-    ("Metadata Filter (top-50)", {"kura": 0.91, "parquet": 80.32, "vortex": 354.79, "zenith": 9.35}),
-    ("FTS Count by Agent", {"kura": 1.17, "parquet": 1109.82, "vortex": 1586.32, "zenith": 4.56}),
-    ("Thread Reconstruct (135)", {"kura": 26.63, "parquet": 111.56, "vortex": 150.11, "zenith": 36.18}),
+    ("Trace Load (9 spans)", {"dozo": 14.82, "parquet": 68.61, "vortex": 128.61, "zenith": 5.00}),
+    ("Metadata Filter (top-50)", {"dozo": 0.91, "parquet": 80.32, "vortex": 354.79, "zenith": 9.35}),
+    ("FTS Count by Agent", {"dozo": 1.17, "parquet": 1109.82, "vortex": 1586.32, "zenith": 4.56}),
+    ("Thread Reconstruct (135)", {"dozo": 26.63, "parquet": 111.56, "vortex": 150.11, "zenith": 36.18}),
 ]
 
 # Storage (MiB) and cold trace-load bytes (decimal MB) / GETs from the same runs.
 STORAGE_MB = [
-    ("kura", "Kura (Parquet+idx)", 35.6, "35.6 MiB (18.7 Parquet + idx)"),
+    ("dozo", "Dozo (Parquet+idx)", 35.6, "35.6 MiB (18.7 Parquet + idx)"),
     ("parquet", "DuckDB Parquet", 21.3, "21.3 MiB (no FTS)"),
     ("vortex", "DuckDB Vortex", 175.2, "175.2 MiB"),
     ("zenith", "Zenith (PAX)", 621.7, "621.7 MiB (17×)"),
 ]
 
 COLD_READ_MB = [
-    ("kura", "Kura", 0.51, "0.51 MB · 2 GETs"),
+    ("dozo", "Dozo", 0.51, "0.51 MB · 2 GETs"),
     ("parquet", "DuckDB Parquet", 1.18, "1.18 MB · 23 GETs"),
     ("vortex", "DuckDB Vortex", 16.97, "17.0 MB · 3 GETs"),
     ("zenith", "Zenith", 651.94, "651.9 MB · full seg"),
@@ -54,9 +54,9 @@ COLD_READ_MB = [
 # Verified 3-run medians on .data/full_1m (1,000,008 spans, 26.72 GB raw, 20 ms S3 RTT), same
 # 4-vCPU / 16 GB cloud VM as above. Source: .data/results/scale_1m.json.
 SCALE_1M_SERIES = [
-    ("kura_ram", "Kura Warm RAM (0 S3)", "#0F766E"),
-    ("kura_nvme", "Kura NVMe Restart (0 S3)", "#14B8A6"),
-    ("kura_cold", "Kura Cold S3", "#0284C7"),
+    ("dozo_ram", "Dozo Warm RAM (0 S3)", "#0F766E"),
+    ("dozo_nvme", "Dozo NVMe Restart (0 S3)", "#14B8A6"),
+    ("dozo_cold", "Dozo Cold S3", "#0284C7"),
     ("pq_warm", "DuckDB Parquet Warm", "#475569"),
     ("pq_cold", "DuckDB Parquet Cold", "#94A3B8"),
 ]
@@ -64,19 +64,19 @@ SCALE_1M_SERIES = [
 SCALE_1M_MS = [
     (
         "Trace Load (24 spans)",
-        {"kura_ram": 35.58, "kura_nvme": 47.78, "kura_cold": 104.63, "pq_warm": 120.60, "pq_cold": 342.79},
+        {"dozo_ram": 35.58, "dozo_nvme": 47.78, "dozo_cold": 104.63, "pq_warm": 120.60, "pq_cold": 342.79},
     ),
     (
         "Metadata Filter (top-50)",
-        {"kura_ram": 1.71, "kura_nvme": 57.18, "kura_cold": 123.63, "pq_warm": 150.21, "pq_cold": 5757.05},
+        {"dozo_ram": 1.71, "dozo_nvme": 57.18, "dozo_cold": 123.63, "pq_warm": 150.21, "pq_cold": 5757.05},
     ),
     (
         "FTS Count by Agent (1M spans)",
-        {"kura_ram": 2.13, "kura_nvme": 94.10, "kura_cold": 256.54, "pq_warm": 20481.78, "pq_cold": 22009.62},
+        {"dozo_ram": 2.13, "dozo_nvme": 94.10, "dozo_cold": 256.54, "pq_warm": 20481.78, "pq_cold": 22009.62},
     ),
     (
         "Thread Reconstruct (118 spans)",
-        {"kura_ram": 74.30, "kura_nvme": 100.34, "kura_cold": 134.46, "pq_warm": 196.06, "pq_cold": 506.50},
+        {"dozo_ram": 74.30, "dozo_nvme": 100.34, "dozo_cold": 134.46, "pq_warm": 196.06, "pq_cold": 506.50},
     ),
 ]
 
@@ -110,7 +110,7 @@ def render_latency_svg() -> str:
         return panel_x + max(0.0, min(1.0, t)) * chart_w
 
     lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="Kura vs DuckDB vs Zenith Cold and Warm Query Latency">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="Dozo vs DuckDB vs Zenith Cold and Warm Query Latency">',
         "  <style>",
         "    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif; }",
         "    .title { font-size: 16px; font-weight: 700; fill: #0F172A; }",
@@ -118,7 +118,7 @@ def render_latency_svg() -> str:
         "    .panel-title { font-size: 12.5px; font-weight: 700; fill: #0F172A; }",
         "    .group-label { font-size: 11.5px; font-weight: 600; fill: #1E293B; }",
         "    .val { font-size: 10.5px; fill: #334155; font-variant-numeric: tabular-nums; }",
-        "    .val-kura { font-size: 10.5px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
+        "    .val-dozo { font-size: 10.5px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
         "    .tick { font-size: 9.8px; fill: #64748B; }",
         "    .legend { font-size: 11px; fill: #334155; }",
         "  </style>",
@@ -165,13 +165,13 @@ def render_latency_svg() -> str:
                 lines.append(
                     f'  <rect x="{px}" y="{by}" width="{bw:.1f}" height="{bar_h}" rx="3" fill="{color}"/>'
                 )
-                cls = "val-kura" if ekey == "kura" else "val"
+                cls = "val-dozo" if ekey == "dozo" else "val"
                 lines.append(
                     f'  <text x="{px + bw + 5:.1f}" y="{by + 10}" class="{cls}">{fmt_ms(v)}</text>'
                 )
 
     lines.append(
-        '  <text x="26" y="465" class="tick">Kura warm queries: 0 S3 GETs, 0 S3 HEADs. DuckDB Parquet: 11 HEADs (69–112 ms floor). DuckDB Vortex: bypasses external_file_cache.</text>'
+        '  <text x="26" y="465" class="tick">Dozo warm queries: 0 S3 GETs, 0 S3 HEADs. DuckDB Parquet: 11 HEADs (69–112 ms floor). DuckDB Vortex: bypasses external_file_cache.</text>'
     )
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
@@ -201,9 +201,9 @@ def render_storage_svg() -> str:
         "    .sub { font-size: 11.5px; fill: #475569; }",
         "    .panel-title { font-size: 12.5px; font-weight: 700; fill: #0F172A; }",
         "    .lbl { font-size: 11px; fill: #1E293B; }",
-        "    .lbl-kura { font-size: 11px; font-weight: 700; fill: #0F766E; }",
+        "    .lbl-dozo { font-size: 11px; font-weight: 700; fill: #0F766E; }",
         "    .val { font-size: 10.5px; fill: #334155; font-variant-numeric: tabular-nums; }",
-        "    .val-kura { font-size: 10.5px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
+        "    .val-dozo { font-size: 10.5px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
         "    .pill-bg { fill: #F0FDFA; stroke: #99F6E4; }",
         "    .pill-txt { font-size: 10.8px; font-weight: 600; fill: #115E59; }",
         "  </style>",
@@ -219,8 +219,8 @@ def render_storage_svg() -> str:
     left_bar_x = 142
     for i, (key, label, mb, text_val) in enumerate(STORAGE_MB):
         y = top_y + i * row_h
-        lbl_cls = "lbl-kura" if key == "kura" else "lbl"
-        val_cls = "val-kura" if key == "kura" else "val"
+        lbl_cls = "lbl-dozo" if key == "dozo" else "lbl"
+        val_cls = "val-dozo" if key == "dozo" else "val"
         bw = log_bar(mb, 5.0, 900.0, 138.0)
         lines.append(f'  <text x="{left_x}" y="{y + 13.5}" class="{lbl_cls}">{label}</text>')
         lines.append(
@@ -234,8 +234,8 @@ def render_storage_svg() -> str:
     right_bar_x = 510
     for i, (key, label, mb, text_val) in enumerate(COLD_READ_MB):
         y = top_y + i * row_h
-        lbl_cls = "lbl-kura" if key == "kura" else "lbl"
-        val_cls = "val-kura" if key == "kura" else "val"
+        lbl_cls = "lbl-dozo" if key == "dozo" else "lbl"
+        val_cls = "val-dozo" if key == "dozo" else "val"
         bw = log_bar(mb, 0.2, 900.0, 142.0)
         lines.append(f'  <text x="{right_x}" y="{y + 13.5}" class="{lbl_cls}">{label}</text>')
         lines.append(
@@ -247,7 +247,7 @@ def render_storage_svg() -> str:
 
     lines.append('  <rect x="26" y="250" width="728" height="36" rx="8" class="pill-bg"/>')
     lines.append(
-        '  <text x="390" y="272" text-anchor="middle" class="pill-txt">200 MB trace stress: Kura 1.61 MB stored · 1.29 MB read (2 GETs) · 268 MB cold-query RSS (vs. DuckDB 705 MB, Zenith 779 MB)</text>'
+        '  <text x="390" y="272" text-anchor="middle" class="pill-txt">200 MB trace stress: Dozo 1.61 MB stored · 1.29 MB read (2 GETs) · 268 MB cold-query RSS (vs. DuckDB 705 MB, Zenith 779 MB)</text>'
     )
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
@@ -271,21 +271,21 @@ def render_scale_1m_svg() -> str:
         return bar_x + max(0.0, min(1.0, t)) * chart_w
 
     lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="1 Million Spans Scale Benchmark: Kura vs DuckDB Parquet">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="1 Million Spans Scale Benchmark: Dozo vs DuckDB Parquet">',
         "  <style>",
         "    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif; }",
         "    .title { font-size: 16px; font-weight: 700; fill: #0F172A; }",
         "    .sub { font-size: 11.5px; fill: #475569; }",
         "    .group-label { font-size: 11.5px; font-weight: 600; fill: #1E293B; }",
         "    .val { font-size: 10px; fill: #334155; font-variant-numeric: tabular-nums; }",
-        "    .val-kura { font-size: 10px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
+        "    .val-dozo { font-size: 10px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
         "    .tick { font-size: 9.8px; fill: #64748B; }",
         "    .legend { font-size: 10.5px; fill: #334155; }",
         "    .pill-bg { fill: #F0FDFA; stroke: #99F6E4; }",
         "    .pill-txt { font-size: 10.2px; font-weight: 600; fill: #115E59; }",
         "  </style>",
         f'  <rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>',
-        '  <text x="26" y="31" class="title">At 1,000,000 Spans (26.7 GB raw): Kura vs. Sorted DuckDB Parquet</text>',
+        '  <text x="26" y="31" class="title">At 1,000,000 Spans (26.7 GB raw): Dozo vs. Sorted DuckDB Parquet</text>',
         '  <text x="26" y="49" class="sub">Lower is better · log scale · 20 ms S3 RTT · 3-run median · 4-vCPU cloud VM · 100% DuckDB parity · 746 MB total on S3</text>',
     ]
 
@@ -318,7 +318,7 @@ def render_scale_1m_svg() -> str:
             lines.append(
                 f'  <rect x="{bar_x}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2.5" fill="{color}"/>'
             )
-            cls = "val-kura" if skey.startswith("kura") else "val"
+            cls = "val-dozo" if skey.startswith("dozo") else "val"
             lines.append(
                 f'  <text x="{bar_x + bw + 5:.1f}" y="{by + 8.5:.1f}" class="{cls}">{fmt_ms(v)}</text>'
             )
@@ -336,7 +336,7 @@ def render_scale_1m_svg() -> str:
 # layout + page-skipping parallel hit reads: 20,000 realistic 45k-vocab agent spans
 # (15.79 MB total) incl. adversarial token-boundary near-misses, 8/8 EXACT DuckDB 2.0.1 parity on counts
 # AND newest-20 hit IDs/order.
-# Columns: (label, kura_count_ms, duckdb_count_ms, kura_top20_ms, duckdb_top20_ms)
+# Columns: (label, dozo_count_ms, duckdb_count_ms, dozo_top20_ms, duckdb_top20_ms)
 COMPLEX_SEARCH_MS = [
     ("Prefix wildcard (tool:rate_limit*)", 1.0, 5.3, 6.1, 37.1),
     ("Exact error ID (tool:rate_limit_exceeded)", 1.5, 5.7, 5.8, 35.7),
@@ -368,27 +368,27 @@ def render_complex_search_svg() -> str:
         return bar_x + max(0.0, min(1.0, t)) * chart_w
 
     series = [
-        ("Kura count only", "#0F766E", "val-kura"),
+        ("Dozo count only", "#0F766E", "val-dozo"),
         ("DuckDB count(*)", "#475569", "val"),
-        ("Kura count + newest 20 hits", "#5EEAD4", "val-kura"),
+        ("Dozo count + newest 20 hits", "#5EEAD4", "val-dozo"),
         ("DuckDB count + newest 20 rows", "#CBD5E1", "val"),
     ]
     lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="Bench v2 Complex Text Search: Kura POST /v1/search vs DuckDB 2.0.1">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="Bench v2 Complex Text Search: Dozo POST /v1/search vs DuckDB 2.0.1">',
         "  <style>",
         "    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif; }",
         "    .title { font-size: 16px; font-weight: 700; fill: #0F172A; }",
         "    .sub { font-size: 11.5px; fill: #475569; }",
         "    .group-label { font-size: 11px; font-weight: 600; fill: #1E293B; }",
         "    .val { font-size: 9px; fill: #334155; font-variant-numeric: tabular-nums; }",
-        "    .val-kura { font-size: 9px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
+        "    .val-dozo { font-size: 9px; font-weight: 700; fill: #0F766E; font-variant-numeric: tabular-nums; }",
         "    .tick { font-size: 9.8px; fill: #64748B; }",
         "    .legend { font-size: 11px; fill: #334155; }",
         "    .pill-bg { fill: #F0FDFA; stroke: #99F6E4; }",
         "    .pill-txt { font-size: 10.2px; font-weight: 600; fill: #115E59; }",
         "  </style>",
         f'  <rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>',
-        '  <text x="26" y="31" class="title">Complex Search (Bench v2): Kura POST /v1/search vs. DuckDB 2.0.1</text>',
+        '  <text x="26" y="31" class="title">Complex Search (Bench v2): Dozo POST /v1/search vs. DuckDB 2.0.1</text>',
         '  <text x="26" y="49" class="sub">Lower is better · log scale · 20,000 spans · local --data-dir · 5-run median · 8/8 EXACT parity (counts + top-20 IDs)</text>',
     ]
     for i, (name, color, _cls) in enumerate(series):

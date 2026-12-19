@@ -3,14 +3,14 @@
 # requires-python = ">=3.11"
 # dependencies = ["duckdb>=1.4.0", "zstandard>=0.22"]
 # ///
-"""How much does resent chat history cost Kura, and would "store each message once" fix it?
+"""How much does resent chat history cost Dozo, and would "store each message once" fix it?
 
 Generates seeded coding-agent sessions as ITEMS (system prompt, user messages, assistant messages,
 tool calls, tool results) where every LLM call is given an ordered list of items: the history so
 far. Long sessions compact their history into a summary and occasionally edit an old tool result,
 so "previous input + new messages" does not always equal the next input.
 
-The same sessions are then loaded into three separate local `kura --data-dir` stores:
+The same sessions are then loaded into three separate local `dozo --data-dir` stores:
 
 * ``full``  - what OTel GenAI instrumentation sends today: one span per LLM call whose `prompt`
               is the whole history as JSON, plus one span per tool call.
@@ -24,9 +24,9 @@ The same sessions are then loaded into three separate local `kura --data-dir` st
 
 For each store it reports bytes sent, stored bytes after compaction, and search behaviour on
 needles whose true number of distinct items is known. Latencies are medians on the local machine
-and only indicative. Stored bytes and counts are deterministic for a given seed and Kura build.
+and only indicative. Stored bytes and counts are deterministic for a given seed and Dozo build.
 
-    uv run scripts/bench_trajectory_dedup.py --sessions 120 [--seed 7] [--bin .cache/.bin/kura]
+    uv run scripts/bench_trajectory_dedup.py --sessions 120 [--seed 7] [--bin .cache/.bin/dozo]
         [--results out.json]
 """
 
@@ -187,11 +187,11 @@ def med(fn: Any, n: int = 5) -> tuple[float, Any]:
 
 
 def run_layout(layout: str, sessions: list[dict[str, Any]], bin_path: Path, queries: list[tuple[str, str]], big_thread: str) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix=f"kura-traj-{layout}-") as tmp:
-        data_dir, log = Path(tmp) / "data", Path(tmp) / "kura.log"
+    with tempfile.TemporaryDirectory(prefix=f"dozo-traj-{layout}-") as tmp:
+        data_dir, log = Path(tmp) / "data", Path(tmp) / "dozo.log"
         port = br.free_port()
         base = f"http://127.0.0.1:{port}"
-        proc = br.start_kura(bin_path, data_dir, port, log)
+        proc = br.start_dozo(bin_path, data_dir, port, log)
         try:
             sent = n_spans = batch_no = seq = 0
             batch: list[dict[str, Any]] = []
@@ -225,7 +225,7 @@ def run_layout(layout: str, sessions: list[dict[str, Any]], bin_path: Path, quer
             stored = stats["total_object_bytes"]  # live runs only (retired WAL runs await GC on disk)
             proc.terminate()
             proc.wait(timeout=30)
-            proc = br.start_kura(bin_path, data_dir, port, log)
+            proc = br.start_dozo(bin_path, data_dir, port, log)
             res: dict[str, Any] = {"layout": layout, "spans": n_spans, "sent_bytes": sent, "stored_bytes": stored, "parquet_bytes": stats["parquet_bytes"], "fts_bytes": stats["fts_bytes"], "ingest_s": round(ingest_s, 1), "compact_s": round(compact_s, 1), "queries": []}
             for label, q in queries:
                 cold_t = time.perf_counter()
@@ -257,7 +257,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sessions", type=int, default=120)
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/kura"))
+    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/dozo"))
     ap.add_argument("--results", type=Path)
     ap.add_argument("--layouts", default=",".join(LAYOUTS))
     args = ap.parse_args()

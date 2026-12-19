@@ -1,4 +1,4 @@
-# Resent chat history: what it costs Kura today, and what to do about it
+# Resent chat history: what it costs Dozo today, and what to do about it
 
 Status: **measurement and options. Nothing here changes the engine.** A native format would be
 an on-disk change and needs its own design doc first.
@@ -9,14 +9,14 @@ An agent resends its whole chat history on every LLM call, and OTel GenAI instru
 that history on every span. In the dataset below, 97% of the bytes sent are repeats. Judgment
 Labs' TrajectoryStore post (December 2026) argues for storing each message, tool call and tool
 result once as its own "item", with each call keeping the ordered list of item hashes it was
-given. This document measures how Kura behaves on that kind of data, using the engine as it is.
+given. This document measures how Dozo behaves on that kind of data, using the engine as it is.
 
 ## What was measured
 
 `uv run scripts/bench_trajectory_dedup.py --sessions 150 --seed 7` generates 150 coding-agent
 sessions (7,419 LLM calls, longest session 307 calls). Long sessions compact their history into a
 summary (467 times) and sometimes edit an old tool result. The same sessions are loaded into
-four separate local Kura stores:
+four separate local Dozo stores:
 
 | Layout | What is stored |
 | --- | --- |
@@ -37,7 +37,7 @@ deterministic for the seed. Times are from one run on a shared machine: indicati
 
 | | `full` | `delta` | `items` | `items-global` |
 | --- | ---: | ---: | ---: | ---: |
-| Bytes sent to Kura | 1,775 MB | 389 MB | 189 MB | 50 MB |
+| Bytes sent to Dozo | 1,775 MB | 389 MB | 189 MB | 50 MB |
 | **Stored** | **210.3 MB** | 132.0 MB | 69.2 MB | **23.9 MB** |
 | of which Parquet | 98.0 MB | 85.8 MB | 42.7 MB | 12.0 MB |
 | of which search index | 112.0 MB | 45.8 MB | 25.9 MB | 11.5 MB |
@@ -55,8 +55,8 @@ deterministic for the seed. Times are from one run on a shared machine: indicati
    Parquet, only 14% more than `delta`. Sorting by session keeps the copies next to each other.
 2. **The search index is where the copies hurt.** It indexes every copy, so it is 112 MB in
    `full` against 26 MB in `items`. The index is now bigger than the data.
-3. **Counting is not slower.** Kura answers counts from the index in under 1 ms in every layout.
-   The "10× faster queries" claim is about engines that scan; it does not transfer to Kura.
+3. **Counting is not slower.** Dozo answers counts from the index in under 1 ms in every layout.
+   The "10× faster queries" claim is about engines that scan; it does not transfer to Dozo.
 4. **The answers are wrong in a different way: they are inflated.** An ordinary word matches
    3,294 spans when about 112 distinct items contain it. A user cannot tell copies from
    occurrences, and `delta` does not fix it because tool results still appear twice.
@@ -71,7 +71,7 @@ deterministic for the seed. Times are from one run on a shared machine: indicati
    as "same as the previous call up to position k, then these new hashes" they are 0.7 MB.
 
 Overall: against today's default, storing items once is **3× smaller per session and 8.8×
-smaller globally**, not 63×. Kura starts from a much better place than a ClickHouse span table,
+smaller globally**, not 63×. Dozo starts from a much better place than a ClickHouse span table,
 but the gap is real.
 
 ## What today's engine cannot do, even with the `items` reshaping

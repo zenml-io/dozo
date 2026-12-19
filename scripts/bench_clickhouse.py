@@ -3,22 +3,22 @@
 # requires-python = ">=3.11"
 # dependencies = ["duckdb>=1.4.0", "chdb>=4.0", "chdb-core>=26.2"]
 # ///
-"""Bench v2 + ClickHouse: Kura vs ClickHouse (full-text `text` index) vs DuckDB on the same spans.
+"""Bench v2 + ClickHouse: Dozo vs ClickHouse (full-text `text` index) vs DuckDB on the same spans.
 
 Generates the exact Bench v2 dataset (same seed and generator as `bench_complex_search.py`),
-ingests it into a local `kura --data-dir`, then loads the *same* rows (read from Kura's own
+ingests it into a local `dozo --data-dir`, then loads the *same* rows (read from Dozo's own
 footer-last `.krun` Parquet files) into an embedded ClickHouse (`chdb`, ClickHouse 26.x) MergeTree
 table with GA `text` (inverted) indexes on lowercased `prompt`, `completion`, and `tool_io_text`.
 
-Every engine answers the 8 Bench v2 queries; ClickHouse and Kura must match the DuckDB truth
+Every engine answers the 8 Bench v2 queries; ClickHouse and Dozo must match the DuckDB truth
 oracle exactly on counts and on the newest-20 hit IDs/order. ClickHouse queries are written the
 way a ClickHouse user would for speed: `hasAllTokens(...)` lets the text index prune granules,
 then an exact `match(...)` / `position(...)` predicate (the same token-boundary regex / substring
 as the DuckDB oracle) verifies rows. `*infix*` has no index help (plain `LIKE`).
 
-All engines run on the same machine; DuckDB and ClickHouse run in-process, Kura over local HTTP.
+All engines run on the same machine; DuckDB and ClickHouse run in-process, Dozo over local HTTP.
 
-    uv run scripts/bench_clickhouse.py --spans 20000 [--bin .cache/.bin/kura] [--results out.json]
+    uv run scripts/bench_clickhouse.py --spans 20000 [--bin .cache/.bin/dozo] [--results out.json]
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def ch_infix_any(needle: str) -> str:
 
 
 def build_queries(cutoff_24h: int) -> list[tuple[str, str, str, str]]:
-    """(label, kura_q, duckdb_where, clickhouse_where)."""
+    """(label, dozo_q, duckdb_where, clickhouse_where)."""
     tier_duck = "json_extract_string(attributes_json, '$.customer.tier') = 'enterprise'"
     tier_ch = "JSONExtractString(attributes_json, 'customer', 'tier') = 'enterprise'"
     refusal_duck = b2.sql_contains("completion", "I cannot help with that")
@@ -159,7 +159,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Bench v2 + ClickHouse text-index baseline")
     parser.add_argument("--spans", type=int, default=20_000)
     parser.add_argument("--batch-size", type=int, default=2_000)
-    parser.add_argument("--bin", type=Path, default=Path(".cache/.bin/kura"))
+    parser.add_argument("--bin", type=Path, default=Path(".cache/.bin/dozo"))
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--index-granularity", type=int, default=1024)
     parser.add_argument("--results", type=Path, default=None)
@@ -171,7 +171,7 @@ def main() -> None:
     cutoff_24h = now_ms - 24 * 3_600_000
 
     with tempfile.TemporaryDirectory() as td:
-        data_dir = Path(td) / "kura_data"
+        data_dir = Path(td) / "dozo_data"
         ch_dir = Path(td) / "chdb"
         port = 18117
         proc = subprocess.Popen(
@@ -231,13 +231,13 @@ def main() -> None:
                 f"| {args.spans:,} spans ==="
             )
             print(
-                f"Storage: Kura {stats['total_object_bytes'] / 1e6:.2f} MB "
+                f"Storage: Dozo {stats['total_object_bytes'] / 1e6:.2f} MB "
                 f"(parquet {stats['parquet_bytes'] / 1e6:.2f} + sidecars) | "
                 f"ClickHouse {ch_disk_mb:.2f} MB on disk (data {ch_data_mb:.2f} + text indexes {ch_idx_mb:.2f}), "
                 f"load+index {ch_load_s:.1f}s"
             )
 
-            # Restart Kura so its caches warm from disk like the other engines.
+            # Restart Dozo so its caches warm from disk like the other engines.
             proc.terminate()
             proc.wait(timeout=5)
             proc = subprocess.Popen(
@@ -248,21 +248,21 @@ def main() -> None:
             b2.wait_ready(port, proc)
 
             print(
-                f"\n{'Query':<38} | {'Hits':>5} | {'Kura cnt':>9} | {'CH cnt':>9} | {'Duck cnt':>9} | "
-                f"{'Kura top20':>10} | {'CH top20':>9} | {'Duck top20':>10} | Parity"
+                f"\n{'Query':<38} | {'Hits':>5} | {'Dozo cnt':>9} | {'CH cnt':>9} | {'Duck cnt':>9} | "
+                f"{'Dozo top20':>10} | {'CH top20':>9} | {'Duck top20':>10} | Parity"
             )
             print("-" * 136)
             url = f"http://127.0.0.1:{port}/v1/search"
             results = []
-            for label, kura_q, duck_where, ch_where in build_queries(cutoff_24h):
+            for label, dozo_q, duck_where, ch_where in build_queries(cutoff_24h):
                 order = "ORDER BY start_time_ms DESC, span_id ASC LIMIT 20"
                 duck_cnt_ms, duck_cnt = median_ms(
-                    lambda: con.execute(f"SELECT count(*) FROM kura_spans WHERE {duck_where}").fetchone()[0],
+                    lambda: con.execute(f"SELECT count(*) FROM dozo_spans WHERE {duck_where}").fetchone()[0],
                     args.iterations,
                 )
                 duck_top_ms, duck_top = median_ms(
                     lambda: con.execute(
-                        f"SELECT {b2.TOPK_COLS} FROM kura_spans WHERE {duck_where} {order}"
+                        f"SELECT {b2.TOPK_COLS} FROM dozo_spans WHERE {duck_where} {order}"
                     ).fetchall(),
                     args.iterations,
                 )
@@ -274,10 +274,10 @@ def main() -> None:
                     args.iterations,
                 )
                 k_cnt_ms, k_cnt = median_ms(
-                    lambda: b2.http_json(url, {"q": kura_q, "limit": 0, "count": "exact"}), args.iterations
+                    lambda: b2.http_json(url, {"q": dozo_q, "limit": 0, "count": "exact"}), args.iterations
                 )
                 k_top_ms, k_top = median_ms(
-                    lambda: b2.http_json(url, {"q": kura_q, "limit": 20, "count": "exact"}), args.iterations
+                    lambda: b2.http_json(url, {"q": dozo_q, "limit": 20, "count": "exact"}), args.iterations
                 )
                 duck_ids = [r[0] for r in duck_top]
                 ch_ids = [r[0] for r in ch_top]
@@ -287,8 +287,8 @@ def main() -> None:
                     and ch_ids == duck_ids == k_ids
                 )
                 parity = "EXACT" if ok else (
-                    f"MISMATCH (kura {k_cnt['total_matches']}, ch {ch_cnt}, duck {duck_cnt}; "
-                    f"ids kura={k_ids == duck_ids} ch={ch_ids == duck_ids})"
+                    f"MISMATCH (dozo {k_cnt['total_matches']}, ch {ch_cnt}, duck {duck_cnt}; "
+                    f"ids dozo={k_ids == duck_ids} ch={ch_ids == duck_ids})"
                 )
                 print(
                     f"{label:<38} | {duck_cnt:>5} | {k_cnt_ms:>7.2f}ms | {ch_cnt_ms:>7.2f}ms | "
@@ -297,8 +297,8 @@ def main() -> None:
                 )
                 results.append({
                     "label": label, "hits": duck_cnt,
-                    "kura_count_ms": round(k_cnt_ms, 3), "clickhouse_count_ms": round(ch_cnt_ms, 3),
-                    "duckdb_count_ms": round(duck_cnt_ms, 3), "kura_top20_ms": round(k_top_ms, 3),
+                    "dozo_count_ms": round(k_cnt_ms, 3), "clickhouse_count_ms": round(ch_cnt_ms, 3),
+                    "duckdb_count_ms": round(duck_cnt_ms, 3), "dozo_top20_ms": round(k_top_ms, 3),
                     "clickhouse_top20_ms": round(ch_top_ms, 3), "duckdb_top20_ms": round(duck_top_ms, 3),
                     "parity": ok,
                 })
@@ -308,13 +308,13 @@ def main() -> None:
                 args.results.write_text(json.dumps({
                     "spans": args.spans,
                     "storage_mb": {
-                        "kura_total": round(stats["total_object_bytes"] / 1e6, 2),
+                        "dozo_total": round(stats["total_object_bytes"] / 1e6, 2),
                         "clickhouse_on_disk": round(ch_disk_mb, 2),
                         "clickhouse_text_indexes": round(ch_idx_mb, 2),
                     },
                     "queries": results,
                 }, indent=2))
-            print("\nALL QUERIES: Kura, ClickHouse and DuckDB agree exactly (counts + newest-20 IDs/order).")
+            print("\nALL QUERIES: Dozo, ClickHouse and DuckDB agree exactly (counts + newest-20 IDs/order).")
             ch.close()
         finally:
             proc.terminate()

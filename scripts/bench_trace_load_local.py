@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Warm trace/thread load latency and throughput for one or more Kura binaries (local, no Docker).
+"""Warm trace/thread load latency and throughput for one or more Dozo binaries (local, no Docker).
 
 Ingests a frozen Phase 1 dataset once (with the first binary) into a local `--data-dir`, then
 starts each binary read-write on that same directory in alternating rounds and measures:
@@ -11,7 +11,7 @@ starts each binary read-write on that same directory in alternating rounds and m
 A SHA-256 over every response body is printed per binary: equal digests mean identical answers.
 
     uv run scripts/bench_trace_load_local.py --dataset-dir .data/medium \\
-        --bin base=/path/to/old/kura --bin new=.cache/.bin/kura
+        --bin base=/path/to/old/dozo --bin new=.cache/.bin/dozo
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import pyarrow.parquet as pq
 
 def start(bin_path: Path, data_dir: Path, port: int) -> subprocess.Popen[bytes]:
     env = dict(os.environ)
-    env.setdefault("RUST_LOG", "warn,kura::access=off")
+    env.setdefault("RUST_LOG", "warn,dozo::access=off")
     proc = subprocess.Popen(
         [str(bin_path), "--listen", f"127.0.0.1:{port}", "--data-dir", str(data_dir), "--max-concurrent-queries", "64"],
         stdout=subprocess.DEVNULL,
@@ -51,7 +51,7 @@ def start(bin_path: Path, data_dir: Path, port: int) -> subprocess.Popen[bytes]:
         except httpx.HTTPError:
             pass
         time.sleep(0.05)
-    raise TimeoutError("kura did not become ready")
+    raise TimeoutError("dozo did not become ready")
 
 
 def stop(proc: subprocess.Popen[bytes]) -> None:
@@ -147,7 +147,7 @@ def main() -> None:
     base = f"http://127.0.0.1:{args.port}"
     out: dict[str, dict[str, Any]] = {label: {"trace_ms": [], "thread_ms": [], "qps": [], "p50_ms": [], "p99_ms": []} for label, _ in bins}
 
-    with tempfile.TemporaryDirectory(prefix="kura-trace-load-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="dozo-trace-load-") as tmp:
         data_dir = Path(tmp) / "data"
         proc = start(bins[0][1], data_dir, args.port)
         try:

@@ -1,6 +1,6 @@
 # Sustained ingest with read-only replicas
 
-How fast can one Kura writer ingest while replicas serve reads, and what do the readers see?
+How fast can one Dozo writer ingest while replicas serve reads, and what do the readers see?
 
 **Short version:** one writer held every target up to 20,000 spans/s (about 218 MB/s of JSON) for 30 seconds with zero errors, with 0 to 4 read-only replicas attached. Replicas stayed 0.2 to 0.5 s behind and median read latency barely moved. Two things did degrade: compaction fell behind from 10,000 spans/s up (215 live runs after 30 s at 10k, 515 at 20k), and search p99 jumped to 410–530 ms at 20k.
 

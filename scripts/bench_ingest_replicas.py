@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sustained ingest with N read-only replicas: how fast can one writer go, and what do readers see?
 
-For each target rate and replica count it starts one Kura writer and N `--read-only` replicas on a
+For each target rate and replica count it starts one Dozo writer and N `--read-only` replicas on a
 fresh prefix of an S3 endpoint (the local VersityGW from `deploy/docker-compose.bench.yml` by
 default), then for `--seconds`:
 
@@ -86,19 +86,19 @@ class Node:
         if read_only:
             cmd += ["--read-only", "--replica-poll-ms", str(poll_ms)]
         env = dict(os.environ)
-        env.setdefault("RUST_LOG", "warn,kura::access=off")
+        env.setdefault("RUST_LOG", "warn,dozo::access=off")
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         deadline = time.perf_counter() + 60
         while True:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"kura on port {port} exited with code {self.proc.returncode}")
+                raise RuntimeError(f"dozo on port {port} exited with code {self.proc.returncode}")
             try:
                 if httpx.get(f"{self.base}/v1/readyz", timeout=2.0).status_code == 200:
                     return
             except httpx.HTTPError:
                 pass
             if time.perf_counter() > deadline:
-                raise TimeoutError(f"kura on port {port} did not become ready")
+                raise TimeoutError(f"dozo on port {port} did not become ready")
             time.sleep(0.05)
 
     def rows(self, client: httpx.Client) -> int:
@@ -239,9 +239,9 @@ def run_config(args: argparse.Namespace, pool: list[bytes], rate: int, n_replica
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/kura"))
+    ap.add_argument("--bin", type=Path, default=Path(".cache/.bin/dozo"))
     ap.add_argument("--s3-endpoint", default="http://127.0.0.1:19000")
-    ap.add_argument("--s3-bucket", default="kura-ingest-curve")
+    ap.add_argument("--s3-bucket", default="dozo-ingest-curve")
     ap.add_argument("--rates", default="2000,5000,10000", help="Target spans/s, comma separated")
     ap.add_argument("--replicas", default="0,1,2,4", help="Replica counts, comma separated")
     ap.add_argument("--seconds", type=float, default=30.0)
@@ -257,7 +257,7 @@ def main() -> None:
     s3 = {"endpoint": args.s3_endpoint, "bucket": args.s3_bucket}
     client = boto3.client(
         "s3", endpoint_url=args.s3_endpoint, region_name="us-east-1",
-        aws_access_key_id="kuraadmin", aws_secret_access_key="kurabenchpassword",
+        aws_access_key_id="dozoadmin", aws_secret_access_key="dozobenchpassword",
     )  # fmt: skip
     if args.s3_bucket not in [b["Name"] for b in client.list_buckets().get("Buckets", [])]:
         client.create_bucket(Bucket=args.s3_bucket)
@@ -267,7 +267,7 @@ def main() -> None:
     print(f"mean span JSON: {sum(map(len, pool)) / (len(pool) * args.batch_size) / 1024:.1f} KB", flush=True)
 
     rows = []
-    with tempfile.TemporaryDirectory(prefix="kura-ingest-curve-"):
+    with tempfile.TemporaryDirectory(prefix="dozo-ingest-curve-"):
         for rate in (int(x) for x in args.rates.split(",")):
             for n in (int(x) for x in args.replicas.split(",")):
                 r = run_config(args, pool, rate, n, s3)

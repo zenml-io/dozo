@@ -1,28 +1,28 @@
 # Quickstart
 
-In this tutorial, you will build Kura, start it in local disk mode with no Docker or S3, send two multi-turn AI agent conversations over OpenTelemetry, inspect them in the web UI, find a hidden tool failure, label threads with an external classifier, and compute a grouped cost and error rollup.
+In this tutorial, you will build Dozo, start it in local disk mode with no Docker or S3, send two multi-turn AI agent conversations over OpenTelemetry, inspect them in the web UI, find a hidden tool failure, label threads with an external classifier, and compute a grouped cost and error rollup.
 
 ## Prerequisites
 
-- Rust 1.85 or newer (`kura-engine` uses Rust edition 2024).
+- Rust 1.85 or newer (`dozo-engine` uses Rust edition 2024).
 - [`uv`](https://docs.astral.sh/uv/) for running the standalone Python demo scripts.
 - `curl` for HTTP queries.
 
-## 1. Build and start Kura locally
+## 1. Build and start Dozo locally
 
 Clone the repository, run the Rust test suite, and build the release binary.
 
 ```bash
-cd kura-engine
+cd dozo-engine
 cargo test --locked
 cargo build --release
 cd ..
 ```
 
-Start Kura using `--data-dir` so it writes traces to a local folder on disk. By default, Kura listens on `127.0.0.1:18095`.
+Start Dozo using `--data-dir` so it writes traces to a local folder on disk. By default, Dozo listens on `127.0.0.1:18095`.
 
 ```bash
-./kura-engine/target/release/kura --data-dir ./kura-demo-data
+./dozo-engine/target/release/dozo --data-dir ./dozo-demo-data
 ```
 
 In a second terminal, check that the server is ready.
@@ -61,7 +61,7 @@ The response reports `total_rows: 9`, `live_runs: 1`, and `generation: 1`.
 
 ## 3. Open the built-in explorer
 
-Open [http://127.0.0.1:18095/](http://127.0.0.1:18095/) in your browser. Kura serves an embedded trace explorer with no external frontend build step. You can browse both threads (`thread-pr-review-482` and `thread-latency-audit-91`), inspect span trees, read full prompts and tool outputs, and run search queries.
+Open [http://127.0.0.1:18095/](http://127.0.0.1:18095/) in your browser. Dozo serves an embedded trace explorer with no external frontend build step. You can browse both threads (`thread-pr-review-482` and `thread-latency-audit-91`), inspect span trees, read full prompts and tool outputs, and run search queries.
 
 ## 4. Run a text and metadata search
 
@@ -73,7 +73,7 @@ curl -s http://127.0.0.1:18095/v1/search \
   -d '{"q": "tool:errratelimitx AND status:error"}'
 ```
 
-Kura returns `total_matches: 1`, a group count for `code-reviewer`, and one hit showing the `tool.github_pr_diff` span with a snippet centered on `errratelimitx`.
+Dozo returns `total_matches: 1`, a group count for `code-reviewer`, and one hit showing the `tool.github_pr_diff` span with a snippet centered on `errratelimitx`.
 
 ## 5. Catch a hidden tool failure
 
@@ -85,14 +85,14 @@ curl -s http://127.0.0.1:18095/v1/traces/query \
   -d '{"root": {"status": "ok"}, "any_child": {"span_type": "tool", "status": "error"}}'
 ```
 
-Kura returns `total_matched_traces: 1` and identifies the turn-0 trace of `thread-pr-review-482`, along with `matched_reasons` explaining why it matched.
+Dozo returns `total_matched_traces: 1` and identifies the turn-0 trace of `thread-pr-review-482`, along with `matched_reasons` explaining why it matched.
 
 ## 6. Label threads and roll up metrics
 
-Kura keeps model evaluation outside the storage binary so you can run any heuristic or LLM judge you want and write results back as annotations. Run `examples/kura_swarm.py` to classify both demo threads (it uses a local heuristic when `OPENAI_API_KEY` is unset), save thread-level annotations via `POST /v1/annotations`, and run a grouped rollup via `POST /v1/aggregate`.
+Dozo keeps model evaluation outside the storage binary so you can run any heuristic or LLM judge you want and write results back as annotations. Run `examples/dozo_swarm.py` to classify both demo threads (it uses a local heuristic when `OPENAI_API_KEY` is unset), save thread-level annotations via `POST /v1/annotations`, and run a grouped rollup via `POST /v1/aggregate`.
 
 ```bash
-uv run examples/kura_swarm.py
+uv run examples/dozo_swarm.py
 ```
 
 The script prints a JSON summary showing:
@@ -120,24 +120,24 @@ curl -s http://127.0.0.1:18095/v1/aggregate \
 
 ## 7. Query the same files with DuckDB (optional)
 
-Every `.krun` file that Kura writes is a valid Parquet file. If you have the `duckdb` CLI installed, load all four live views (`kura_spans`, `kura_traces`, `kura_threads`, and `kura_annotations`) directly from the running server with no export step.
+Every `.krun` file that Dozo writes is a valid Parquet file. If you have the `duckdb` CLI installed, load all four live views (`dozo_spans`, `dozo_traces`, `dozo_threads`, and `dozo_annotations`) directly from the running server with no export step.
 
 ```bash
 duckdb -c "$(curl -s http://127.0.0.1:18095/v1/duckdb/view.sql)" \
-       -c "SELECT agent, count(*) AS spans, round(sum(cost_usd), 4) AS cost_usd FROM kura_spans GROUP BY 1"
+       -c "SELECT agent, count(*) AS spans, round(sum(cost_usd), 4) AS cost_usd FROM dozo_spans GROUP BY 1"
 ```
 
 ## Clean up
 
-Stop the Kura server with `Ctrl-C` and remove the temporary local data folder when you are done:
+Stop the Dozo server with `Ctrl-C` and remove the temporary local data folder when you are done:
 
 ```bash
-rm -rf ./kura-demo-data
+rm -rf ./dozo-demo-data
 ```
 
 ## Next steps
 
-- [Send traces to Kura](instrumentation.md) to instrument your own agent with OpenTelemetry or canonical JSON.
+- [Send traces to Dozo](instrumentation.md) to instrument your own agent with OpenTelemetry or canonical JSON.
 - [Query, analyze, and export traces](querying.md) for the full search language, trajectory queries, live SSE tailing, and DuckDB views.
-- [Connect coding agents over MCP](mcp.md) to let Claude Code, Cursor, or Codex query Kura directly.
-- [Operate Kura in production](operations.md) to deploy on S3 with `--read-only` replicas, NVMe cache, auth, and retention.
+- [Connect coding agents over MCP](mcp.md) to let Claude Code, Cursor, or Codex query Dozo directly.
+- [Operate Dozo in production](operations.md) to deploy on S3 with `--read-only` replicas, NVMe cache, auth, and retention.

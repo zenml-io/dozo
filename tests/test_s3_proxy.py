@@ -8,7 +8,7 @@ import time
 import httpx
 from aiohttp import web
 
-from kura_bench.s3_proxy import S3Proxy
+from dozo_bench.s3_proxy import S3Proxy
 
 
 def test_s3_proxy_counts_bytes_preserves_host_and_injects_faults() -> None:
@@ -58,7 +58,7 @@ def test_s3_proxy_counts_bytes_preserves_host_and_injects_faults() -> None:
 
                 # Configure 25ms latency and read back
                 await client.post(
-                    f"{base}/__kura_control/config",
+                    f"{base}/__dozo_control/config",
                     json={"latency_ms": 25.0},
                 )
                 t0 = time.perf_counter()
@@ -72,7 +72,7 @@ def test_s3_proxy_counts_bytes_preserves_host_and_injects_faults() -> None:
                 assert r_head.status_code == 200
                 assert int(r_head.headers["content-length"]) == len(payload)
 
-                stats = (await client.get(f"{base}/__kura_control/stats")).json()["stats"]
+                stats = (await client.get(f"{base}/__dozo_control/stats")).json()["stats"]
                 assert stats["bytes_written"] == len(payload)
                 assert stats["bytes_read"] == len(payload)
                 assert stats["requests_by_method"]["PUT"] == 1
@@ -80,16 +80,16 @@ def test_s3_proxy_counts_bytes_preserves_host_and_injects_faults() -> None:
                 assert stats["requests_by_method"]["HEAD"] == 1
 
                 # Reset counters and test PUT fault injection (fail 2nd PUT)
-                await client.post(f"{base}/__kura_control/reset", json={"keep_config": False})
+                await client.post(f"{base}/__dozo_control/reset", json={"keep_config": False})
                 await client.post(
-                    f"{base}/__kura_control/config",
+                    f"{base}/__dozo_control/config",
                     json={"fail_puts_after": 1, "fail_puts_count": 1, "fail_mode": "http_500"},
                 )
                 assert (await client.put(f"{base}/bucket/a", content=b"1")).status_code == 200
                 assert (await client.put(f"{base}/bucket/b", content=b"2")).status_code == 500
                 assert (await client.put(f"{base}/bucket/c", content=b"3")).status_code == 200
 
-                stats2 = (await client.get(f"{base}/__kura_control/stats")).json()["stats"]
+                stats2 = (await client.get(f"{base}/__dozo_control/stats")).json()["stats"]
                 assert stats2["errors_injected"] == 1
                 assert "/bucket/b" not in store
                 assert "/bucket/c" in store

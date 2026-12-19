@@ -1,12 +1,12 @@
-# Formal Verification & Deterministic Simulation in Kura
+# Formal Verification & Deterministic Simulation in Dozo
 
-Kura replaces Postgres with a single `CURRENT` manifest file stored on S3 (or local disk via `LocalCasStore`). Getting that protocol right under crashes, dropped HTTP responses, delayed conditional PUTs, writer failovers, read-only replica lag, and orphan garbage collection is where normal unit tests miss subtle interleavings.
+Dozo replaces Postgres with a single `CURRENT` manifest file stored on S3 (or local disk via `LocalCasStore`). Getting that protocol right under crashes, dropped HTTP responses, delayed conditional PUTs, writer failovers, read-only replica lag, and orphan garbage collection is where normal unit tests miss subtle interleavings.
 
-We verify Kura's coordination protocol with **three complementary checks**:
+We verify Dozo's coordination protocol with **three complementary checks**:
 
-1. **Exhaustive TLA+ model checking** ([`formal/KuraManifestProtocol.tla`](../formal/KuraManifestProtocol.tla)) using `everystate 0.4.2` — explores every possible interleaving of writers, network timeouts, delayed PUTs, `409 Conflict` answers, compaction, retention, late annotations, GDPR deletes (including the zero-match fencing CAS), reader pins, replicas, and orphan GC within finite bounds. Four configs run in CI, each under 4.5 GB peak memory (main config: **18,752,548 states generated, 3,474,726 distinct states, depth 25, 0 errors in 47s on 2 workers, 2.94 GB max RSS**); two larger configs run locally (the largest checks 19.3M distinct states). See [How to Run](#how-to-run).
-2. **Seeded Deterministic Simulation Testing (`FaultyCasStore` + `FakeClock`)** ([`kura-engine/src/dst.rs`](../kura-engine/src/dst.rs), [`dst_workloads.rs`](../kura-engine/src/dst_workloads.rs), [`dst_conform.rs`](../kura-engine/src/dst_conform.rs)) — runs the **real Rust `Kura` and `Catalog` code** under hostile injected faults (dropped responses *after* S3 commits, delayed in-flight conditional PUTs, transient 503s, `409 Conflict` answers, writer failover/crash-restart, and hostile fenced-writer attacks), and cross-checks recorded execution traces directly against `formal/KuraManifestProtocol.tla` via `everystate conform`.
-3. **Crash after every storage write** ([`kura-engine/src/crash_tests.rs`](../kura-engine/src/crash_tests.rs), [`crash_harness.rs`](../kura-engine/src/crash_harness.rs), [`crash_checks.rs`](../kura-engine/src/crash_checks.rs)) — kills the real writer right after (or right before) each single storage write of seven fixed workloads, in S3 mode and `--data-dir` mode, then reopens it and compares what it serves with a plain in-memory reference. See [Crash After Every Storage Write](#crash-after-every-storage-write).
+1. **Exhaustive TLA+ model checking** ([`formal/DozoManifestProtocol.tla`](../formal/DozoManifestProtocol.tla)) using `everystate 0.4.2` — explores every possible interleaving of writers, network timeouts, delayed PUTs, `409 Conflict` answers, compaction, retention, late annotations, GDPR deletes (including the zero-match fencing CAS), reader pins, replicas, and orphan GC within finite bounds. Four configs run in CI, each under 4.5 GB peak memory (main config: **18,752,548 states generated, 3,474,726 distinct states, depth 25, 0 errors in 47s on 2 workers, 2.94 GB max RSS**); two larger configs run locally (the largest checks 19.3M distinct states). See [How to Run](#how-to-run).
+2. **Seeded Deterministic Simulation Testing (`FaultyCasStore` + `FakeClock`)** ([`dozo-engine/src/dst.rs`](../dozo-engine/src/dst.rs), [`dst_workloads.rs`](../dozo-engine/src/dst_workloads.rs), [`dst_conform.rs`](../dozo-engine/src/dst_conform.rs)) — runs the **real Rust `Dozo` and `Catalog` code** under hostile injected faults (dropped responses *after* S3 commits, delayed in-flight conditional PUTs, transient 503s, `409 Conflict` answers, writer failover/crash-restart, and hostile fenced-writer attacks), and cross-checks recorded execution traces directly against `formal/DozoManifestProtocol.tla` via `everystate conform`.
+3. **Crash after every storage write** ([`dozo-engine/src/crash_tests.rs`](../dozo-engine/src/crash_tests.rs), [`crash_harness.rs`](../dozo-engine/src/crash_harness.rs), [`crash_checks.rs`](../dozo-engine/src/crash_checks.rs)) — kills the real writer right after (or right before) each single storage write of seven fixed workloads, in S3 mode and `--data-dir` mode, then reopens it and compares what it serves with a plain in-memory reference. See [Crash After Every Storage Write](#crash-after-every-storage-write).
 
 The three fail in different ways. The TLA+ model checks every ordering of protocol steps, but on a simplified description of the code. The seeded simulation runs the real code, but random seeds reach some crash moments and not others. The crash suite runs the real code at every crash moment, but only for fixed workloads.
 
@@ -23,7 +23,7 @@ The three fail in different ways. The TLA+ model checks every ordering of protoc
 | `OwnerNeverFalselyFenced` | A writer that still owns `CURRENT` (`fence_nonce` matches) is never falsely marked fenced after a lost `CURRENT` PUT response or a `409 Conflict` answer. | A single network blip permanently wedges the sole live writer. |
 | `NoResurrectedDeletedData` | Once a GDPR delete is acknowledged (including a zero-match delete; either kind of ack also covers subject data whose upload call had already returned), no live run holds the deleted spans and no live annotation batch holds the deleted annotations, across failover, delayed PUTs, compaction, retention, and GC. | Erased personal data comes back and is served again. |
 | `NoLostCommittedAnnotations` | Every annotation batch acknowledged with `Ok(AnnotationReceipt)` (and not removed by a GDPR delete) stays in `CURRENT.annotation_runs`, including a batch published while annotation compaction is preparing. The model uses distinct batches with distinct keys; latest-wins supersession of the same `(target, key, source)` is not modelled. | Evaluator scores the client was told were saved silently disappear. |
-| `NoDanglingAnnotationRef` | Every `.kannot` object listed in `CURRENT` exists in storage. | Every annotation query and `kura_annotations` scan fails with `404`. |
+| `NoDanglingAnnotationRef` | Every `.kannot` object listed in `CURRENT` exists in storage. | Every annotation query and `dozo_annotations` scan fails with `404`. |
 | `GdprEarlyPurgeScope` | The GDPR immediate purge only deletes retired objects: never a live object, never one the owner's readers pin. | The GDPR shortcut deletes data a query is reading right now. |
 | `ReplicaRecoversAfterRevocation` | Once a read-only replica has polled the current generation, everything in its live view exists and it refuses every revoked run id. | A replica keeps serving purged data or fails forever after a GDPR delete. |
 | `AnnotationPublishedAtMostOnce` | A retried annotation batch (same `idempotency_key`) is published at most once, for retries that arrive while the key is still inside the 256-entry `recent_ops` dedup window (`MAX_RECENT_OPS`). | Scores are double-counted in aggregates. |
@@ -103,7 +103,7 @@ The model keeps checking the reclaim's deletes against "live or pinned by the ne
 
 ## Mutation Proofs (Proving the Checker Can Fail)
 
-Before checking in the skill, we applied two scratch mutations in both real Rust code and `formal/KuraManifestProtocol.tla` and verified `everystate` caught both immediately:
+Before checking in the skill, we applied two scratch mutations in both real Rust code and `formal/DozoManifestProtocol.tla` and verified `everystate` caught both immediately:
 
 1. **Remove `fence_nonce`-first check in `reconcile_current` (`catalog.rs`):** caught in <0.2s — `FencedWriterNeverMutatesOrDeletesLive` violated (fenced Writer A adopts Writer B's ETag and overwrites `CURRENT`).
 2. **Bypass GC fencing CAS in `run_gc_and_retention` (`engine.rs`):** caught in <0.2s — `NoDanglingCurrentRef` violated (orphan GC deletes a WAL object whose delayed conditional PUT lands in `CURRENT`).
@@ -166,7 +166,7 @@ Every mutation was applied to a scratch copy (model) or the working tree (Rust),
 Two Rust changes in covered files, neither of which changes a guard, CAS, retirement or delete path, so the model body is unchanged (only comments were added). All four CI configs give the same state counts as before; both conform traces pass.
 
 - **Every `RunIo` cache refuses a revoked run.** Since #17 only the Bloom frame loader checked revocation. Now `get_range_cached`, `get_range_if_cached`, `get_decoded_cached`, `get_decoded_shared` and `admit_range` do too. Concretely: a query pinned the snapshot before a GDPR delete and is halfway through a range GET of the subject's run when the delete commits. The GET returns, the reader finds the run revoked, refuses to put the bytes in RAM or NVMe, evicts the key, and fails with `503` instead of answering with erased spans. A second read through the same stale pin fails without touching the store. Before, those bytes went into both caches and the next query on any stale pin was served from them. This only removes reads, which the model already allows (caches are out of its scope).
-- **`POST /v1/annotations?skip_missing=true`.** The model's environment assumption says a client never re-submits an erased subject's annotations after the delete's ack. A plain `POST /v1/annotations` cannot enforce that (annotations may arrive before their spans). With `skip_missing`, Kura drops items whose target has no live span, and does the check and the commit under `compact_lock`, which `delete_data` holds for its whole run. Either the delete runs first and the item is skipped, or the annotation commits first and the delete erases it with the spans. In the model `AnnUpload` never takes the lock, so the real code allows a subset of the modelled behaviours.
+- **`POST /v1/annotations?skip_missing=true`.** The model's environment assumption says a client never re-submits an erased subject's annotations after the delete's ack. A plain `POST /v1/annotations` cannot enforce that (annotations may arrive before their spans). With `skip_missing`, Dozo drops items whose target has no live span, and does the check and the commit under `compact_lock`, which `delete_data` holds for its whole run. Either the delete runs first and the item is skipped, or the annotation commits first and the delete erases it with the spans. In the model `AnnUpload` never takes the lock, so the real code allows a subset of the modelled behaviours.
 
 | # | Mutation (each from `cargo mutants`, applied to a copy of the tree; nextest stops at the first failing test) | Result |
 |---|---|---|
@@ -180,7 +180,7 @@ Two Rust changes in covered files, neither of which changes a guard, CAS, retire
 
 Two independent reviews found ways around the hardening above. The fixes:
 
-- **`skip_missing` on a stale view (model changed).** A GDPR delete's `CURRENT` PUT lands on S3, but its answer and its reconcile GET both fail, so the writer's view stays at generation G with the erased trace still live. `skip_missing` checked targets on G, uploaded, got 412, reconciled to G+1 (`SameOwnerAdvanced`) and retried onto G+1, committing the erased trace's annotation. Now `Catalog::publish_annotations_at(.., Some(G))` answers `ManifestConflict` whenever the writer's manifest is not at G (before the PUT, and after a same-owner-advanced reconcile, which still installs G+1). `Kura::add_live_annotations` (`annotation_check.rs`) then deletes the unused upload and checks the batch again on G+1, where the item is skipped (up to 4 rounds, then `409`). A fenced-out writer answers `409` instead of "everything skipped", and a key committed meanwhile is answered as a retry with `annotations_skipped: 0`. The engine also deletes an unpublished upload after any `ManifestConflict` while it still owns `CURRENT` (both paths); a fenced writer still deletes nothing. The model gained one step, `RwAnnAbort`: in `rw_uploaded` an `"ann"` publish may stop, delete its upload and go idle without an ack once the writer's view has moved past the generation the batch was checked on and its key is not yet committed; `rw_uploaded` is reached only before the first PUT or after a reconcile that saw the ETag move without the batch, so no delayed PUT of the batch can land after the delete. A new check-and-publish round is a new `AnnUpload`.
+- **`skip_missing` on a stale view (model changed).** A GDPR delete's `CURRENT` PUT lands on S3, but its answer and its reconcile GET both fail, so the writer's view stays at generation G with the erased trace still live. `skip_missing` checked targets on G, uploaded, got 412, reconciled to G+1 (`SameOwnerAdvanced`) and retried onto G+1, committing the erased trace's annotation. Now `Catalog::publish_annotations_at(.., Some(G))` answers `ManifestConflict` whenever the writer's manifest is not at G (before the PUT, and after a same-owner-advanced reconcile, which still installs G+1). `Dozo::add_live_annotations` (`annotation_check.rs`) then deletes the unused upload and checks the batch again on G+1, where the item is skipped (up to 4 rounds, then `409`). A fenced-out writer answers `409` instead of "everything skipped", and a key committed meanwhile is answered as a retry with `annotations_skipped: 0`. The engine also deletes an unpublished upload after any `ManifestConflict` while it still owns `CURRENT` (both paths); a fenced writer still deletes nothing. The model gained one step, `RwAnnAbort`: in `rw_uploaded` an `"ann"` publish may stop, delete its upload and go idle without an ack once the writer's view has moved past the generation the batch was checked on and its key is not yet committed; `rw_uploaded` is reached only before the first PUT or after a reconcile that saw the ETag move without the batch, so no delayed PUT of the batch can land after the delete. A new check-and-publish round is a new `AnnUpload`.
 - **Revocation in the remaining read paths (no model change; caches are out of its scope).** `get_range_uncached` (compaction, large HTTP range reads) refuses a revoked run before and after its store read. RAM hits re-check after the lookup. `admit_range` and the store-read path of `get_range_cached` re-check right after the RAM insert, before awaiting the NVMe write. `DiskRangeCache::put` checks revocation on its own blocking thread, before the `rename` and after the index insert, because that thread keeps running when the reader's future is dropped. `RunIo::set_revoked_runs` evicts every newly revoked run in one pass over RAM and NVMe, so a `--read-only` replica's refresh, a same-owner-advanced adoption and a restart against a persistent NVMe cache all remove the run's `.rng` files without waiting for a read.
 - **Padded `thread_id` with `skip_missing`.** Ingest keeps `"case "` and `"case"` apart, but `add_annotations` trims thread ids, so the check looked at (and the write attached to) the other thread. `skip_missing` now refuses a padded `thread_id` with `400`; the plain path is unchanged.
 
@@ -188,7 +188,7 @@ Model results (everystate 0.4.2, 2 workers; `.spans` and `.core` have no annotat
 
 | Config | States generated / distinct | Depth | Peak RSS |
 |---|---|---|---|
-| `KuraManifestProtocol.cfg` | 19,518,243 / 3,625,178 (was 18,752,548 / 3,474,726) | 25 | 1.66 GB |
+| `DozoManifestProtocol.cfg` | 19,518,243 / 3,625,178 (was 18,752,548 / 3,474,726) | 25 | 1.66 GB |
 | `.annotations` | 9,306,929 / 2,409,155 (was 8,841,898 / 2,282,267) | 26 | 0.73 GB |
 | `.spans` | 29,774,891 / 5,393,704 (unchanged) | 27 | 2.53 GB |
 | `.core` | 18,127,534 / 3,311,264 (unchanged) | 24 | 2.41 GB |
@@ -210,9 +210,9 @@ Both conform traces pass. A first version of `RwAnnAbort` that could abort at an
 
 The two mutation proofs above were done by hand. [`cargo-mutants`](https://mutants.rs) does the same thing systematically for the Rust tests: it makes one small deliberate bug at a time (flip `>=` to `>`, replace a function body with `Ok(Default::default())`, delete a `!`), rebuilds, and runs the tests. A bug that no test notices is a place where the tests assert nothing.
 
-**Scope** (`kura-engine/.cargo/mutants.toml`): every function in `catalog.rs`, `store.rs` and `local_store.rs`, plus the ingest, compaction, retention, GDPR delete and GC functions of `engine.rs` (including `json_attr_matches` / `resolve_nested_json`, the attribute matchers of a GDPR delete), the background compaction and GC tasks `Kura::from_parts` starts, and the in-flight upload guard that keeps GC away from objects still being written. Since the GDPR hardening follow-up it also covers `annotation_check.rs` and `Kura::add_annotations_with` / `add_annotations_skip_missing` / `publish_annotation_batch`. That is 844 mutants; 33 are excluded with a reason (below) and the other 811 are tested.
+**Scope** (`dozo-engine/.cargo/mutants.toml`): every function in `catalog.rs`, `store.rs` and `local_store.rs`, plus the ingest, compaction, retention, GDPR delete and GC functions of `engine.rs` (including `json_attr_matches` / `resolve_nested_json`, the attribute matchers of a GDPR delete), the background compaction and GC tasks `Dozo::from_parts` starts, and the in-flight upload guard that keeps GC away from objects still being written. Since the GDPR hardening follow-up it also covers `annotation_check.rs` and `Dozo::add_annotations_with` / `add_annotations_skip_missing` / `publish_annotation_batch`. That is 844 mutants; 33 are excluded with a reason (below) and the other 811 are tested.
 
-**How hangs are caught.** Some mutants turn a loop into one that never ends (`while recent_ops.len() < 256 { pop_front() }` on an empty queue, or a compaction drain that always reports more work). Under plain `cargo test` one such loop hangs the whole test process, so cargo-mutants can only report a timeout, and an earlier version of this gate excluded those 11 mutants. Now the gate runs the tests with cargo-nextest (`kura-engine/.config/nextest.toml`): each test runs in its own process, the first failing test ends the run and kills the rest, and a test still running after 3 minutes is killed and counted as failed. `hang_mutants_tests.rs` runs each of those loops on its own thread with a 5-second limit, so each of the 11 mutants now fails a test within seconds and is reported as caught.
+**How hangs are caught.** Some mutants turn a loop into one that never ends (`while recent_ops.len() < 256 { pop_front() }` on an empty queue, or a compaction drain that always reports more work). Under plain `cargo test` one such loop hangs the whole test process, so cargo-mutants can only report a timeout, and an earlier version of this gate excluded those 11 mutants. Now the gate runs the tests with cargo-nextest (`dozo-engine/.config/nextest.toml`): each test runs in its own process, the first failing test ends the run and kills the rest, and a test still running after 3 minutes is killed and counted as failed. `hang_mutants_tests.rs` runs each of those loops on its own thread with a 5-second limit, so each of the 11 mutants now fails a test within seconds and is reported as caught.
 
 **Triage.** The suite before issue #21 missed 227 mutants and hung on 11; rebasing onto the 409-retry (#22), embedded SQL (#14) and external Bloom frame (#17) work added 58 more in scope. Every one now has a test or a recorded reason:
 
@@ -227,9 +227,9 @@ The two mutation proofs above were done by hand. [`cargo-mutants`](https://mutan
 
 ## Crash After Every Storage Write
 
-Kura promises that a write it acknowledged is never lost and a delete it acknowledged stays deleted, even if the process is killed at any moment. The crash suite checks that promise at every single storage write, not at the moments a random seed happens to reach.
+Dozo promises that a write it acknowledged is never lost and a delete it acknowledged stays deleted, even if the process is killed at any moment. The crash suite checks that promise at every single storage write, not at the moments a random seed happens to reach.
 
-**How one workload is tested.** A wrapper store (`CrashStore`) sits between `Kura` and the backend and numbers every write that changes something: `put_if_absent`, `put_if_match` on `CURRENT`, and `delete`. The suite runs the workload once and counts its writes, say N. Then for every i from 1 to N it replays the workload from scratch and kills the writer at write i, once for each state that write can leave behind:
+**How one workload is tested.** A wrapper store (`CrashStore`) sits between `Dozo` and the backend and numbers every write that changes something: `put_if_absent`, `put_if_match` on `CURRENT`, and `delete`. The suite runs the workload once and counts its writes, say N. Then for every i from 1 to N it replays the workload from scratch and kills the writer at write i, once for each state that write can leave behind:
 
 | Crash state | What storage looks like | Backends |
 |---|---|---|
@@ -241,7 +241,7 @@ Kura promises that a write it acknowledged is never lost and a delete it acknowl
 
 The three `--data-dir` file states come from the real `LocalCasStore::put_opts`, not from files the test writes itself. `LocalCasStore` has a test-only crash point (`PutCrash`, compiled only under `#[cfg(test)]`): the wrapper arms it for one object key and calls the real `put_opts`, which runs its normal code and stops at that point (half-way through writing the temp file, right after `sync_all`, or right after `hard_link`) and returns an injected error without running any of its cleanup. The wrapper checks that the crash point actually fired.
 
-"Killed" means: write i and every later storage call from that engine (reads too) fail at once, and the test drops the engine without `shutdown()`. In S3 mode the wrapper also copies the NVMe disk-cache directory at the moment of death, and the reopened engine uses that copy, so it sees exactly the stale cache files a killed process would leave. In `--data-dir` mode the reopen goes through `LocalCasStore::open` on the same directory, which must take over `.kura.lock` and sweep `.tmp/`. (`--data-dir` mode has no disk cache, so the cache checks are S3-only.)
+"Killed" means: write i and every later storage call from that engine (reads too) fail at once, and the test drops the engine without `shutdown()`. In S3 mode the wrapper also copies the NVMe disk-cache directory at the moment of death, and the reopened engine uses that copy, so it sees exactly the stale cache files a killed process would leave. In `--data-dir` mode the reopen goes through `LocalCasStore::open` on the same directory, which must take over `.dozo.lock` and sweep `.tmp/`. (`--data-dir` mode has no disk cache, so the cache checks are S3-only.)
 
 **The seven workloads** (each runs after a setup that ingests data, compacts, annotates, and restarts the writer so the live objects are on NVMe):
 
@@ -259,9 +259,9 @@ The three `--data-dir` file states come from the real `LocalCasStore::put_opts`,
 
 1. Every object `CURRENT` lists (`live_runs`, `annotation_runs`) exists in storage.
 2. Search, every trace and every thread (every span field, read through the full-detail queries) and the annotation list (target, key, source, score, label, comment) match the reference exactly. Which reference depends on whether a `CURRENT` CAS landed during the interrupted call. If it did not, the result must be the acknowledged state. If it did, it must be the acknowledged state plus that call fully applied. A call during which the store died counts as unacknowledged even if the engine returned `Ok` (for example `delete_data` swallowing a failed best-effort purge after its commit).
-3. Search reports the exact `total_matches`, and its bounded hit list (at most 500) holds distinct reference spans with the right trace, thread and status, so a large `KURA_CRASH_ITERS` does not trip the hit cap.
+3. Search reports the exact `total_matches`, and its bounded hit list (at most 500) holds distinct reference spans with the right trace, thread and status, so a large `DOZO_CRASH_ITERS` does not trip the hit cap.
 4. `CURRENT` holds exactly one row per reference span and one annotation per reference key. For the compaction workloads, the runs and annotation batches that left `CURRENT` hold exactly as many rows as the ones that arrived: each publication kept its inputs or installed its whole replacement.
-5. Once a GDPR delete committed, the run range API (`GET /v1/runs/{id}.krun`, `Kura::read_run_range`) refuses every run that was live before the delete and is no longer live, before any GC runs. The suite reads a range of every live run before the crash, so in S3 mode the NVMe cache frozen at the crash may still hold those bytes. No NVMe cache file holds bytes of an object an acknowledged GDPR delete took out of `CURRENT`.
+5. Once a GDPR delete committed, the run range API (`GET /v1/runs/{id}.krun`, `Dozo::read_run_range`) refuses every run that was live before the delete and is no longer live, before any GC runs. The suite reads a range of every live run before the crash, so in S3 mode the NVMe cache frozen at the crash may still hold those bytes. No NVMe cache file holds bytes of an object an acknowledged GDPR delete took out of `CURRENT`.
 6. Before GC, every grace-retained run the range API still advertises is served from its object if the object exists, and serves no bytes (not even from stale cache files) if it does not. After GC with both grace windows elapsed, every reference `CURRENT` held before GC is still referenced and stored, storage holds exactly the objects `CURRENT` references, queries are unchanged, `.tmp/` is empty, and the disk cache holds no range of any unreferenced object.
 7. The reopened writer is not wedged: a new ingest commits and reads back.
 
@@ -282,14 +282,14 @@ The default budget runs 48 writes per backend: 258 crash points (96 in S3 mode, 
 **Reproducing a failure.** Every failure message names the workload, backend, write index, the kind of write (`Create crash/runs/*.krun`, `Update crash/CURRENT`, ...) and the crash state, followed by the command that reruns just that crash point:
 
 ```bash
-KURA_CRASH_ITERS=1 KURA_CRASH_OP=4 KURA_CRASH_MODE=applied cargo test --manifest-path kura-engine/Cargo.toml --locked crash_s3_gdpr_delete -- --nocapture
+DOZO_CRASH_ITERS=1 DOZO_CRASH_OP=4 DOZO_CRASH_MODE=applied cargo test --manifest-path dozo-engine/Cargo.toml --locked crash_s3_gdpr_delete -- --nocapture
 ```
 
-`KURA_CRASH_ITERS=<n>` (default 1) makes every workload larger (more batches, runs and subjects), so N grows: `compact`, for example, goes from 6 writes at n=1 to 8 at n=2 and 10 at n=3. `KURA_CRASH_WORKLOAD=<name>` and `KURA_CRASH_BACKEND=s3|local` skip the other tests. A value that does not parse, a mode that is not one of the five names, `KURA_CRASH_OP=0`, or filters that select no crash point of the test fail the test instead of letting it pass with nothing checked. With `--nocapture` each test prints its write count, crash-point count and the kind of every write.
+`DOZO_CRASH_ITERS=<n>` (default 1) makes every workload larger (more batches, runs and subjects), so N grows: `compact`, for example, goes from 6 writes at n=1 to 8 at n=2 and 10 at n=3. `DOZO_CRASH_WORKLOAD=<name>` and `DOZO_CRASH_BACKEND=s3|local` skip the other tests. A value that does not parse, a mode that is not one of the five names, `DOZO_CRASH_OP=0`, or filters that select no crash point of the test fail the test instead of letting it pass with nothing checked. With `--nocapture` each test prints its write count, crash-point count and the kind of every write.
 
 **Known gaps the suite does not fail on (open follow-ups):**
 
-- Kura deletes a reclaimed retired object before a later commit prunes it from `CURRENT.retired_runs`, and `reclaim_revoked_immediately` purges compaction-retired copies after a GDPR delete without pruning them at all. A writer reopened in between advertises those runs through the range API again (`HEAD` returns their size; `GET` fails because the object is gone). The suite checks only that no bytes are served.
+- Dozo deletes a reclaimed retired object before a later commit prunes it from `CURRENT.retired_runs`, and `reclaim_revoked_immediately` purges compaction-retired copies after a GDPR delete without pruning them at all. A writer reopened in between advertises those runs through the range API again (`HEAD` returns their size; `GET` fails because the object is gone). The suite checks only that no bytes are served.
 - A GDPR delete revokes the live runs it rewrites, not older compaction-retired copies of the same rows. If the writer dies after the delete's `CURRENT` commit and before `reclaim_revoked_immediately` deletes those copies (for example `crash_s3_gdpr_delete` op 4 `applied`), the reopened writer serves them through the range API, erased rows included, until recovery GC.
 
 
@@ -307,30 +307,30 @@ KURA_CRASH_ITERS=1 KURA_CRASH_OP=4 KURA_CRASH_MODE=applied cargo test --manifest
 #        4.23 GB), depending on memory pressure from other processes.
 for c in "" .annotations .spans .core; do
   /usr/bin/time -l everystate -workers 2 -deadlock \
-    -config formal/KuraManifestProtocol$c.cfg formal/KuraManifestProtocol.tla
+    -config formal/DozoManifestProtocol$c.cfg formal/DozoManifestProtocol.tla
 done
 #    Local-only deep configs, 4 workers (too big for CI):
 #    .deep (previous main bounds):          103.67M generated / 19.38M distinct, depth 30, 176s, 13.15 GB peak footprint
 #    .annotations_deep (2 lost responses):   71.72M generated / 17.27M distinct, depth 29, 92s, 9.66 GB peak footprint
 for c in .deep .annotations_deep; do
-  everystate -workers 4 -deadlock -config formal/KuraManifestProtocol$c.cfg formal/KuraManifestProtocol.tla
+  everystate -workers 4 -deadlock -config formal/DozoManifestProtocol$c.cfg formal/DozoManifestProtocol.tla
 done
 
 # 2. Seeded FaultyCasStore DST in Rust (fixed seed lists by default, ~1s)
-CARGO_BUILD_JOBS=6 cargo test --manifest-path kura-engine/Cargo.toml --locked dst_
+CARGO_BUILD_JOBS=6 cargo test --manifest-path dozo-engine/Cargo.toml --locked dst_
 
 # Reproduce any single seed deterministically:
-KURA_DST_SEED=42 cargo test --manifest-path kura-engine/Cargo.toml --locked dst_manifest_protocol_simulation -- --nocapture
+DOZO_DST_SEED=42 cargo test --manifest-path dozo-engine/Cargo.toml --locked dst_manifest_protocol_simulation -- --nocapture
 
 # 3. Export both real Rust DST traces and cross-check them against the TLA+ spec
-KURA_DST_TRACE=/tmp/kura_dst_trace.jsonl KURA_DST_TRACE_PIN_GC=/tmp/kura_dst_trace_pin_gc.jsonl \
-  CARGO_BUILD_JOBS=6 cargo test --manifest-path kura-engine/Cargo.toml --locked dst_export_conform_trace
-everystate conform -config formal/KuraManifestProtocol.conform.cfg -hidden 4 -trace /tmp/kura_dst_trace.jsonl formal/KuraManifestProtocol.tla
-everystate conform -config formal/KuraManifestProtocol.conform_pin_gc.cfg -hidden 4 -trace /tmp/kura_dst_trace_pin_gc.jsonl formal/KuraManifestProtocol.tla
+DOZO_DST_TRACE=/tmp/dozo_dst_trace.jsonl DOZO_DST_TRACE_PIN_GC=/tmp/dozo_dst_trace_pin_gc.jsonl \
+  CARGO_BUILD_JOBS=6 cargo test --manifest-path dozo-engine/Cargo.toml --locked dst_export_conform_trace
+everystate conform -config formal/DozoManifestProtocol.conform.cfg -hidden 4 -trace /tmp/dozo_dst_trace.jsonl formal/DozoManifestProtocol.tla
+everystate conform -config formal/DozoManifestProtocol.conform_pin_gc.cfg -hidden 4 -trace /tmp/dozo_dst_trace_pin_gc.jsonl formal/DozoManifestProtocol.tla
 
-# 4. Crash after every storage write (7 workloads x S3 and --data-dir, ~10s); scale with KURA_CRASH_ITERS
-CARGO_BUILD_JOBS=6 cargo test --manifest-path kura-engine/Cargo.toml --locked crash_
-KURA_CRASH_ITERS=3 cargo test --manifest-path kura-engine/Cargo.toml --locked crash_
+# 4. Crash after every storage write (7 workloads x S3 and --data-dir, ~10s); scale with DOZO_CRASH_ITERS
+CARGO_BUILD_JOBS=6 cargo test --manifest-path dozo-engine/Cargo.toml --locked crash_
+DOZO_CRASH_ITERS=3 cargo test --manifest-path dozo-engine/Cargo.toml --locked crash_
 
 # 5. Drift guard: the covered-files digest recorded in SKILL.md and the .tla header matches the code
 uv run scripts/check_manifest_sync.py                 # working tree
@@ -340,6 +340,6 @@ uv run scripts/check_manifest_sync.py --print-digest  # the digest to record aft
 
 ## Continuous Integration
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) installs `everystate 0.4.2` (cached per OS and CPU architecture; the version is checked on cache hits too) and runs three checks. The `formal-model` matrix job runs the four CI configs in parallel with `-workers 2`. The `rust` job exports both DST traces after the unit tests and runs `everystate conform` on each. The `manifest-sync` job runs `scripts/check_manifest_sync.py`; on a pull request the checkout is GitHub's merge commit, so a PR or stale branch that changes `kura-engine/src/{catalog,engine,store,local_store}.rs` without recording the new digest in both `SKILL.md` and the `.tla` header fails.
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) installs `everystate 0.4.2` (cached per OS and CPU architecture; the version is checked on cache hits too) and runs three checks. The `formal-model` matrix job runs the four CI configs in parallel with `-workers 2`. The `rust` job exports both DST traces after the unit tests and runs `everystate conform` on each. The `manifest-sync` job runs `scripts/check_manifest_sync.py`; on a pull request the checkout is GitHub's merge commit, so a PR or stale branch that changes `dozo-engine/src/{catalog,engine,store,local_store}.rs` without recording the new digest in both `SKILL.md` and the `.tla` header fails.
 
-See [`.agents/skills/verify-kura-manifest-protocol/SKILL.md`](../.agents/skills/verify-kura-manifest-protocol/SKILL.md) for the full agent maintenance workflow, bounds, assumptions, and sync commit record.
+See [`.agents/skills/verify-dozo-manifest-protocol/SKILL.md`](../.agents/skills/verify-dozo-manifest-protocol/SKILL.md) for the full agent maintenance workflow, bounds, assumptions, and sync commit record.

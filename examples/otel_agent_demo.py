@@ -7,7 +7,7 @@
 #   "opentelemetry-exporter-otlp-proto-http>=1.28",
 # ]
 # ///
-"""Send realistic multi-turn AI agent traces to Kura using the official OpenTelemetry Python SDK.
+"""Send realistic multi-turn AI agent traces to Dozo using the official OpenTelemetry Python SDK.
 
 Uses binary OTLP/protobuf with gzip compression enabled (the default production OTel setup).
 
@@ -33,7 +33,7 @@ from opentelemetry.trace import Status, StatusCode
 
 
 def emit_demo_traces(endpoint: str) -> None:
-    provider = TracerProvider(resource=Resource.create({"service.name": "kura-agent-demo"}))
+    provider = TracerProvider(resource=Resource.create({"service.name": "dozo-agent-demo"}))
     exporter = OTLPSpanExporter(
         endpoint=endpoint,
         compression=Compression.Gzip,
@@ -41,7 +41,7 @@ def emit_demo_traces(endpoint: str) -> None:
     )
     provider.add_span_processor(BatchSpanProcessor(exporter))
     trace.set_tracer_provider(provider)
-    tracer = trace.get_tracer("kura.demo", "0.1.0")
+    tracer = trace.get_tracer("dozo.demo", "0.1.0")
 
     # Thread 1: 2-turn code-reviewer thread with a tool error on Turn 1 and recovery on Turn 2
     thread_1 = "thread-pr-review-482"
@@ -75,7 +75,7 @@ def emit_demo_traces(endpoint: str) -> None:
             tool.set_attribute("gen_ai.agent.name", "code-reviewer")
             tool.set_attribute("turn_index", 0)
             tool.set_attribute("gen_ai.tool.name", "github_pr_diff")
-            tool.set_attribute("gen_ai.tool.call.arguments", json.dumps({"repo": "zenml-io/kura", "pr": 482}))
+            tool.set_attribute("gen_ai.tool.call.arguments", json.dumps({"repo": "zenml-io/dozo", "pr": 482}))
             tool.set_attribute(
                 "gen_ai.tool.call.result",
                 "HTTP 503 Service Unavailable: upstream rate limit exceeded (errratelimitx). Retrying with backoff.",
@@ -97,7 +97,7 @@ def emit_demo_traces(endpoint: str) -> None:
             tool2.set_attribute("gen_ai.tool.name", "github_pr_diff")
             tool2.set_attribute(
                 "tool_io_text",
-                "diff --git a/kura-engine/src/catalog.rs b/kura-engine/src/catalog.rs\n"
+                "diff --git a/dozo-engine/src/catalog.rs b/dozo-engine/src/catalog.rs\n"
                 "+ match self.reconcile_current(&our_nonce, &[run_id.as_str()]).await {\n"
                 "+     Ok(Some((live_etag, live_manifest))) => { /* commit succeeded on S3! */ }\n",
             )
@@ -164,7 +164,7 @@ def emit_demo_traces(endpoint: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Send real OpenTelemetry Python SDK traces to Kura.")
+    parser = argparse.ArgumentParser(description="Send real OpenTelemetry Python SDK traces to Dozo.")
     parser.add_argument("--endpoint", default="http://127.0.0.1:18095/v1/traces")
     args = parser.parse_args()
     emit_demo_traces(args.endpoint)

@@ -5,11 +5,11 @@
 """Fail if the TLA+ manifest model may be out of date with the Rust code it describes.
 
 The model is tied to the code by a content digest, not by git history. A SHA-256 digest over the
-four covered files (`kura-engine/src/{catalog,engine,local_store,store}.rs`, sorted by path) is
+four covered files (`dozo-engine/src/{catalog,engine,local_store,store}.rs`, sorted by path) is
 recorded in two places:
 
-- `formal/KuraManifestProtocol.tla`, header line `\\* Covered-files digest (SHA-256): <64 hex>`
-- `.agents/skills/verify-kura-manifest-protocol/SKILL.md`,
+- `formal/DozoManifestProtocol.tla`, header line `\\* Covered-files digest (SHA-256): <64 hex>`
+- `.agents/skills/verify-dozo-manifest-protocol/SKILL.md`,
   `**Covered-files digest (SHA-256):** `<64 hex>``
 
 Both files also record the commit the model was last checked against, as human provenance
@@ -44,15 +44,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 COVERED = tuple(
     sorted(
         (
-            "kura-engine/src/catalog.rs",
-            "kura-engine/src/engine.rs",
-            "kura-engine/src/store.rs",
-            "kura-engine/src/local_store.rs",
+            "dozo-engine/src/catalog.rs",
+            "dozo-engine/src/engine.rs",
+            "dozo-engine/src/store.rs",
+            "dozo-engine/src/local_store.rs",
         )
     )
 )
-SKILL = ".agents/skills/verify-kura-manifest-protocol/SKILL.md"
-SPEC = "formal/KuraManifestProtocol.tla"
+SKILL = ".agents/skills/verify-dozo-manifest-protocol/SKILL.md"
+SPEC = "formal/DozoManifestProtocol.tla"
 SKILL_DIGEST_RE = re.compile(r"\*\*Covered-files digest \(SHA-256\):\*\*\s*`([0-9a-fA-F]+)`")
 SPEC_DIGEST_RE = re.compile(r"^\\\* Covered-files digest \(SHA-256\):\s*([0-9a-fA-F]+)\s*$", re.M)
 SKILL_SYNC_RE = re.compile(r"\*\*Last confirmed sync commit:\*\*\s*`([0-9a-fA-F]+)`")

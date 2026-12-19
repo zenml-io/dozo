@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic "realistic agent trace" dataset generator (used by `bench_realistic.py`).
 
-Phase 1 (`src/kura_bench/`) is a frozen payload-size workload and Bench v2
+Phase 1 (`src/dozo_bench/`) is a frozen payload-size workload and Bench v2
 (`bench_complex_search.py`) is high-entropy vocabulary with a fixed-size, per-span-unique prompt.
 Neither models the thing that dominates real agent traces: **the same long context is resent
 over and over**. This generator does:
@@ -52,7 +52,7 @@ NEEDLE_PREFIX = "upstream_idle"  # `upstream_idle*`
 NEEDLE_ACCOUNT = "acct-7f3k9q2"  # customer id typed by users; travels through the history
 NEEDLE_INFIX = "deadlock"  # `*deadlock*`: only ever appears inside longer tokens
 NEEDLE_TRACEBACK = "Traceback (most recent call last)"
-# Kura does not index identifier runs longer than 64 bytes, so the needle inside this URL is
+# Dozo does not index identifier runs longer than 64 bytes, so the needle inside this URL is
 # (by design) NOT a `tool:upstream_idle_timeout` hit. The benchmark reports how many rows that is.
 LONG_URL = (
     "https://gateway.internal.example.com/v2/tenants/enterprise-eu-west/errors/"

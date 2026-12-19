@@ -1,6 +1,6 @@
 name: Benchmark regression gate
 
-# Same-runner A/B: builds a baseline Kura binary and the current one, runs Bench v2 and the
+# Same-runner A/B: builds a baseline Dozo binary and the current one, runs Bench v2 and the
 # Phase 1 local benchmark with both, and fails on >5% storage growth, >15% latency regression
 # (and >2 ms), or any DuckDB / Phase 1 parity mismatch. See scripts/bench_regression.py.
 #
@@ -40,22 +40,22 @@ jobs:
         run: |
           if [ -n "$INPUT_BASE_REF" ]; then sha="$INPUT_BASE_REF"; else sha="$(tr -d '[:space:]' < .github/bench-baseline-ref)"; fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          git worktree add ../kura-base "$sha"
+          git worktree add ../dozo-base "$sha"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: kura-engine
+          workspaces: dozo-engine
       - name: Build baseline binary (sharing target dir)
-        working-directory: ../kura-base/kura-engine
+        working-directory: ../dozo-base/dozo-engine
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/kura-engine/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/dozo-engine/target
         run: |
           cargo build --release --locked
-          cp "$CARGO_TARGET_DIR/release/kura" "$RUNNER_TEMP/kura-base"
+          cp "$CARGO_TARGET_DIR/release/dozo" "$RUNNER_TEMP/dozo-base"
       - name: Build current binary
-        working-directory: kura-engine
+        working-directory: dozo-engine
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/kura-engine/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/dozo-engine/target
         run: cargo build --release --locked
       - uses: astral-sh/setup-uv@v5
         with:
@@ -64,11 +64,11 @@ jobs:
       - name: Sync dependencies and generate the Phase 1 50k dataset
         run: |
           uv sync --frozen
-          uv run kura-bench generate --output .data/medium --preset medium
+          uv run dozo-bench generate --output .data/medium --preset medium
       - name: Run A/B regression gate
         run: |
           uv run scripts/bench_regression.py \
-            --base-bin "$RUNNER_TEMP/kura-base" \
-            --new-bin kura-engine/target/release/kura \
+            --base-bin "$RUNNER_TEMP/dozo-base" \
+            --new-bin dozo-engine/target/release/dozo \
             --dataset-dir .data/medium --rounds 3 \
             --summary "$GITHUB_STEP_SUMMARY"
