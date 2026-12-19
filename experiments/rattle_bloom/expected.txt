@@ -1,0 +1,8 @@
+k=7 bytes=1250 false_negatives=0 false_positives=2/1000
+base64 round trip: true
+base64 rejects: Err("invalid base64 length") Err("non-zero base64 padding bits") Err("invalid base64 character")
+frame len=1297 weight=1330 round trip: true
+other run refused: true
+corrupted or truncated frames accepted: 0 of 2594
+trailing frame found: true
+match_all never prunes: true

@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    List, length, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.bloom.crate.given use
+    fnv1a_bytes-given,
+    impl-CompactBloom-insert_bytes-given,
+    impl-CompactBloom-might_contain_bytes-given
+from Rattle.bloom.specs use
+    bits_monotone, fnv1a_bytes as fnv1a_spec, hash_pair_spec, probes_set_below
+
+abbrev pub fnv1a_bytes {𝓁} : fnv1a_bytes-given {𝓁, _}
+fnv1a_bytes = record {
+  loop-b = λ now. fnv1a_spec now.h now.b-iterator ≡ fnv1a_spec now.args.seed now.data.now;
+}
+
+abbrev pub impl-CompactBloom-insert_bytes {𝓁} : impl-CompactBloom-insert_bytes-given {𝓁, _}
+impl-CompactBloom-insert_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ now.self.old.num_hashes)
+    × (now.self.old.num_hashes ≡ now.args.self.old.num_hashes)
+    × (length now.self.old.bits ≡ length now.args.self.old.bits)
+    × (0 < length now.self.old.bits)
+    × (now.bit_len ≡ length now.self.old.bits * 8)
+    × ((now.h1, now.h2) ≡ hash_pair_spec now.args.item.now)
+    × bits_monotone now.args.self.old.bits now.self.old.bits
+    × probes_set_below now.self.old.bits now.h1 now.h2 now.i;
+  loop-i-measure = λ now. now.self.num_hashes - now.i;
+}
+
+abbrev pub impl-CompactBloom-might_contain_bytes {𝓁} : impl-CompactBloom-might_contain_bytes-given {𝓁, _}
+impl-CompactBloom-might_contain_bytes = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.self.now.num_hashes)
+    × (0 < length now.args.self.now.bits)
+    × (now.bit_len ≡ length now.args.self.now.bits * 8)
+    × ((now.h1, now.h2) ≡ hash_pair_spec now.args.item.now)
+    × probes_set_below now.args.self.now.bits now.h1 now.h2 now.i;
+  loop-i-measure = λ now. now.self.num_hashes - now.i;
+}

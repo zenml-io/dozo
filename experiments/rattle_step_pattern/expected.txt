@@ -1,0 +1,3 @@
+differential: checked=400 matched=100 disagreements=0 bad_witnesses=0
+across_gap_ref: clean=true forbidden_blocked=true
+compile_rejects: empty=true consec_gap=true too_many_states=true

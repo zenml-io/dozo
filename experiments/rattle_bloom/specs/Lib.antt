@@ -1,0 +1,86 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
+    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.bloom.types use CompactBloom, RunBlooms
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from native.Bits use test_bit
+from native.List use get_or
+
+-- FNV-1a 64-bit pass over a byte sequence (matches `fnv1a_bytes` in src/main.rt).
+abbrev pub fnv1a_prime : ℕ
+fnv1a_prime = 1099511628211
+
+abbrev pub fnv1a_seed1 : ℕ
+fnv1a_seed1 = 14695981039346656037
+
+abbrev pub fnv1a_seed2 : ℕ
+fnv1a_seed2 = 9521211207457086692
+
+abbrev pub fnv1a_bytes : ℕ → List ℕ → ℕ
+fnv1a_bytes h [] = h
+fnv1a_bytes h (b ∷ rest) = fnv1a_bytes ((bit_xor h b * fnv1a_prime) % 2 ^ 64) rest
+
+abbrev pub hash_pair_spec : List ℕ → ℕ × ℕ
+hash_pair_spec item =
+    (fnv1a_bytes fnv1a_seed1 item, bit_or (fnv1a_bytes fnv1a_seed2 item) 1)
+
+abbrev pub frame_checksum_spec : List ℕ → List ℕ → List ℕ
+frame_checksum_spec run_id body =
+    let len_bytes = little_endian 4 (bit_and (length run_id) 4294967295) in
+    let h = fnv1a_bytes (fnv1a_bytes (fnv1a_bytes fnv1a_seed1 len_bytes) run_id) body in
+    little_endian 8 h
+
+-- Bloom bit-vector probe semantics.
+abbrev pub probe_idx : (h1 h2 i bit_len : ℕ) → ℕ
+probe_idx h1 h2 i bit_len = ((h1 + (i * h2) % 2 ^ 64) % 2 ^ 64) % bit_len
+
+abbrev pub bit_is_set : List ℕ → ℕ → Bool
+bit_is_set bits idx = test_bit (get_or bits (idx / 8) 0) (idx % 8)
+
+abbrev pub bits_monotone : List ℕ → List ℕ → Type 0
+bits_monotone old new =
+    (idx : ℕ) → bit_is_set old idx ≡ true → bit_is_set new idx ≡ true
+
+abbrev pub probes_set_below : List ℕ → ℕ → ℕ → ℕ → Type 0
+probes_set_below bits h1 h2 limit =
+    (i : ℕ) → i < limit → bit_is_set bits (probe_idx h1 h2 i (length bits * 8)) ≡ true
+
+abbrev pub bloom_contains : CompactBloom → List ℕ → Type 0
+bloom_contains b item =
+    (length b.bits ≡ 0)
+    ⊎ (let p = hash_pair_spec item in probes_set_below b.bits p.0 p.1 b.num_hashes)
+
+-- Frame wire format specification.
+abbrev pub skippable_magic_bytes : List ℕ
+skippable_magic_bytes = little_endian 4 407710299
+
+abbrev pub bloom_frame_magic_bytes : List ℕ
+bloom_frame_magic_bytes = [ 75, 82, 66, 76, 1 ]
+
+abbrev pub valid_filter : CompactBloom → Type 0
+valid_filter b = (1 ≤ b.num_hashes) × (b.num_hashes ≤ 32) × (1 ≤ length b.bits)
+
+abbrev pub valid_run_blooms : RunBlooms → Type 0
+valid_run_blooms blooms =
+    valid_filter blooms.trace
+    × valid_filter blooms.thread
+    × (31 + length blooms.trace.bits + length blooms.thread.bits ≤ 262144)
+
+abbrev pub encode_filter_spec : CompactBloom → List ℕ
+encode_filter_spec b = (b.num_hashes ∷ little_endian 4 (length b.bits)) ++ b.bits
+
+abbrev pub encode_body_spec : RunBlooms → List ℕ
+encode_body_spec blooms =
+    bloom_frame_magic_bytes ++ encode_filter_spec blooms.trace ++ encode_filter_spec blooms.thread
+
+abbrev pub encode_payload_spec : List ℕ → RunBlooms → List ℕ
+encode_payload_spec run_id blooms =
+    let body = encode_body_spec blooms in
+    body ++ frame_checksum_spec run_id body
+
+abbrev pub encode_frame_spec : List ℕ → RunBlooms → List ℕ
+encode_frame_spec run_id blooms =
+    let payload = encode_payload_spec run_id blooms in
+    skippable_magic_bytes ++ little_endian 4 (length payload) ++ payload

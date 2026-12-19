@@ -1,0 +1,92 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, None, Some, length, take, ℕ, ⊤, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.annotation_order.crate.given use
+    advance_legacy_seq-given,
+    append_cloned-given,
+    apply_commit_gen-given,
+    chunk_ranges-given,
+    effective_annotations-given,
+    resolve_annotation_runs-given,
+    stamp_legacy_seq-given
+from Rattle.annotation_order.specs use
+    IdentityVal, applied_gen, chunks_contiguous_to, commit_order_cmp, id_eq, identity_spec,
+    in_prefix, sat_framed_size, total_batch_anns_prefix
+from Rattle.annotation_order.types use Annotation
+from Rattle.core.specs.Traits.Cmp use IsAtMost
+from Rattle.std.specs.Collections.Hashed use lookup
+from native.List use get_elem?
+
+abbrev pub apply_commit_gen {𝓁} : apply_commit_gen-given {𝓁, _}
+apply_commit_gen = record {
+  loop-i = λ now.
+    (now.i ≤ length now.batch.old)
+    × (length now.batch.old ≡ length now.args.batch.old)
+    × ((j : ℕ) (a_old a_new : Annotation) → j < now.i →
+        get_elem? now.args.batch.old j ≡ Some a_old →
+        get_elem? now.batch.old j ≡ Some a_new →
+        applied_gen a_old a_new now.args.ann_ref.now.commit_gen)
+    × ((j : ℕ) → now.i ≤ j → get_elem? now.batch.old j ≡ get_elem? now.args.batch.old j);
+  loop-i-measure = λ now. length now.batch - now.i;
+}
+
+abbrev pub advance_legacy_seq {𝓁} : advance_legacy_seq-given {𝓁, _}
+advance_legacy_seq = record {
+  loop-i = λ now. now.i ≤ length now.args.batch.now;
+  loop-i-measure = λ now. length now.batch - now.i;
+}
+
+abbrev pub stamp_legacy_seq {𝓁} : stamp_legacy_seq-given {𝓁, _}
+stamp_legacy_seq = record {
+  loop-i = λ now.
+    (now.i ≤ length now.batch.old)
+    × (length now.batch.old ≡ length now.args.batch.old);
+  loop-i-measure = λ now. length now.batch - now.i;
+}
+
+abbrev pub append_cloned {𝓁} : append_cloned-given {𝓁, _}
+append_cloned = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.src.now)
+    × (now.dst.old ≡ now.args.dst.old ++ take now.i now.args.src.now);
+  loop-i-measure = λ now. length now.src - now.i;
+}
+
+abbrev pub resolve_annotation_runs {𝓁} : resolve_annotation_runs-given {𝓁, _}
+resolve_annotation_runs = record {
+  loop-bi = λ now.
+    (now.bi ≤ length now.args.batches.now)
+    × (length now.out ≡ total_batch_anns_prefix now.args.batches.now now.bi);
+  loop-bi-measure = λ now. length now.batches - now.bi;
+}
+
+abbrev pub chunk_ranges {𝓁} : chunk_ranges-given {𝓁, _}
+chunk_ranges = record {
+  loop-i = λ now.
+    (now.start ≤ now.i)
+    × (now.i ≤ length now.args.anns.now)
+    × (now.size ≡ sat_framed_size now.args.anns.now now.start (now.i - now.start))
+    × (now.start + 1 < now.i → now.size ≤ now.args.max_bytes)
+    × chunks_contiguous_to now.args.anns.now now.args.max_bytes now.chunks now.start;
+  loop-i-measure = λ now. length now.anns - now.i;
+}
+
+abbrev pub effective_annotations {𝓁} : effective_annotations-given {𝓁, _}
+effective_annotations = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.raw.now)
+    × ((slot : ℕ) (w : Annotation) → get_elem? now.out slot ≡ Some w →
+        in_prefix now.args.raw.now now.i w
+        × (lookup now.latest (id_eq (identity_spec w)) ≡ Some slot))
+    × ((k : IdentityVal) → elim (lookup now.latest (id_eq k)) [
+        None ↦ (j : ℕ) (a : Annotation) → j < now.i → get_elem? now.args.raw.now j ≡ Some a → identity_spec a ≡ k → ⊥
+      | Some slot ↦
+            (slot < length now.out)
+            × ((w : Annotation) → get_elem? now.out slot ≡ Some w →
+                (identity_spec w ≡ k)
+                × ((j : ℕ) (a : Annotation) → j < now.i → get_elem? now.args.raw.now j ≡ Some a →
+                    identity_spec a ≡ k → IsAtMost commit_order_cmp a w))
+      ]);
+  loop-i-measure = λ now. length now.raw - now.i;
+}
