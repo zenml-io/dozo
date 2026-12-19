@@ -4,8 +4,9 @@
 # ///
 """Build the Rattle compiler on Modal once, keep it on a Volume, then build this folder with it.
 
-    uv run --no-project --with modal modal run experiments/rattle_bloom/modal_rattle.py::bootstrap   # hours; once
-    uv run --no-project --with modal modal run experiments/rattle_bloom/modal_rattle.py::check       # minutes
+    uv run --no-project --with modal modal run -e dev experiments/rattle_bloom/modal_rattle.py::preflight
+    uv run --no-project --with modal modal run --detach -e dev experiments/rattle_bloom/modal_rattle.py::bootstrap
+    uv run --no-project --with modal modal run -e dev experiments/rattle_bloom/modal_rattle.py::check
 
 Rattle only runs on x86-64 Linux with AVX2 and has no prebuilt compiler, so `bootstrap` runs
 Rattle's own `./bootstrap.sh` and copies the resulting `build/rattle` to the Volume `rattle-toolchain`.
@@ -30,7 +31,7 @@ HERE = pathlib.Path(__file__).parent
 
 toolchain_image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("git", "curl", "ca-certificates", "build-essential", "binutils", "xz-utils", "file")
+    .apt_install("git", "curl", "ca-certificates", "build-essential", "binutils", "xz-utils", "file", "gawk")
     .run_commands(
         f"curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain {RUST_TOOLCHAIN}"
         " --target x86_64-unknown-linux-musl --component clippy --component rustfmt",
@@ -63,36 +64,73 @@ def require_avx2() -> None:
         raise RuntimeError("this machine has no AVX2, which Rattle needs; run again to get another host")
 
 
+# Fast, cheap (~1-2 min) environment check before committing to the 4-6h bootstrap.
+@app.function(image=toolchain_image, volumes={str(VOLUME_DIR): volume}, cpu=2, memory=4096, timeout=600)
+def run_preflight() -> str:
+    require_avx2()
+    run(
+        "uname -a; nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; "
+        "rustc --version; rustup target list --installed; gawk --version | head -n 1; "
+        "basenc --version | head -n 1; bazel --version",
+        cwd=f"{REPO}/rattle",
+    )
+    run("bash bootstrap/mounts/generate.sh", cwd=f"{REPO}/rattle")
+    existing = sorted(str(p.relative_to(VOLUME_DIR)) for p in VOLUME_DIR.rglob("*") if p.is_file())
+    return f"preflight OK; volume files: {existing}"
+
+
 # Rattle's README asks for 12 cores and 32 GiB for 4 to 6 hours. A healthy run can print nothing for an hour.
-@app.function(image=toolchain_image, volumes={str(VOLUME_DIR): volume}, cpu=16, memory=49152, timeout=20 * 3600)
+# Under gVisor, /proc/meminfo reports the host's RAM (~325 GiB) instead of the container limit, so
+# bootstrap/steps.sh would otherwise set JOBS=nproc and risk OOMing Stage 1 (~4.3 GiB/job). Pin JOBS=12
+# inside 64 GiB (leaving ~16 GiB headroom) and cap runtime at 8 hours so a hang cannot burn 20 hours.
+@app.function(image=toolchain_image, volumes={str(VOLUME_DIR): volume}, cpu=16, memory=65536, timeout=8 * 3600)
 def build_compiler(force: bool = False) -> str:
     if SAVED.exists() and not force:
         return f"already built: {SAVED} (pass --force to rebuild)"
     require_avx2()
-    run("nproc; free -g; ./bootstrap.sh", cwd=f"{REPO}/rattle")
+    stage1 = pathlib.Path(REPO, "rattle/build/stage1/bootstrap")
+    saved_stage1 = VOLUME_DIR / RATTLE_COMMIT / "stage1-bootstrap"
+    try:
+        run("nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; JOBS=12 ./bootstrap.sh", cwd=f"{REPO}/rattle")
+    except Exception:
+        # Preserve Stage 1's compiler if Stages 2-5 fail so we can inspect or reuse it.
+        if stage1.is_file() and not stage1.is_symlink():
+            saved_stage1.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(stage1, saved_stage1)
+            volume.commit()
+        raise
     SAVED.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(COMPILER, SAVED)
     volume.commit()
     return f"saved {SAVED} ({SAVED.stat().st_size} bytes)"
 
 
-@app.function(image=experiment_image, volumes={str(VOLUME_DIR): volume}, cpu=8, memory=32768, timeout=3 * 3600)
+@app.function(image=experiment_image, volumes={str(VOLUME_DIR): volume}, cpu=8, memory=32768, timeout=3600)
 def build_and_run(target: str = "//:bloom") -> str:
     if not SAVED.exists():
         raise RuntimeError("no compiler on the Volume yet; run the `bootstrap` entrypoint first")
     require_avx2()
     COMPILER.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SAVED, COMPILER)
-    # Keeps Bazel's results (the standard library's proofs take minutes) between runs.
+    # Keeps Bazel's results (the standard library's proofs take minutes) between runs, even if //:bloom fails.
     cache = VOLUME_DIR / RATTLE_COMMIT / "bazel-cache"
-    run(f"bazel build --disk_cache={cache} {target}", cwd=EXPERIMENT)
-    volume.commit()
+    cache.mkdir(parents=True, exist_ok=True)
+    try:
+        run(f"bazel build --disk_cache={cache} {target}", cwd=EXPERIMENT)
+    finally:
+        volume.commit()
     done = subprocess.run(
-        ["bash", "-c", f"bazel run --disk_cache={cache} {target} 2>/dev/null"], cwd=EXPERIMENT, capture_output=True, text=True
+        ["bash", "-c", f"bazel run --disk_cache={cache} {target}"], cwd=EXPERIMENT, capture_output=True, text=True
     )
     expected = pathlib.Path(EXPERIMENT, "expected.txt").read_text()
     verdict = "MATCHES expected.txt" if done.stdout == expected else "DIFFERS from expected.txt"
-    return f"exit code {done.returncode}, output {verdict}:\n{done.stdout}{done.stderr[-2000:]}"
+    tail = f"\n--- stderr ---\n{done.stderr[-2000:]}" if done.returncode != 0 and done.stderr else ""
+    return f"exit code {done.returncode}, output {verdict}:\n{done.stdout}{tail}"
+
+
+@app.local_entrypoint()
+def preflight() -> None:
+    print(run_preflight.remote())
 
 
 @app.local_entrypoint()
