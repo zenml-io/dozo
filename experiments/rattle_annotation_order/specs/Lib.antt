@@ -1,0 +1,161 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, min, pos, true, ℕ, ℤ, ⊤, ◌&&◌,
+    ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌∷◌
+from Rattle.annotation_order.types use Annotation, DecodedBatch
+from Rattle.core.specs.Text.Char use to_ascii_lowercase
+from Rattle.core.specs.Traits.Cmp use
+    Equal, IsAtMost, IsSorted, Ordering, and_then, int_cmp, nat_cmp, text_cmp, text_eq
+from native.List use get_elem?
+from std.List use map
+
+-- ---- Saturating u64 arithmetic ----
+
+abbrev pub sat_add_u64 : ℕ → ℕ → ℕ
+sat_add_u64 a b = min (a + b) (2 ^ 64 - 1)
+
+-- ---- Commit-generation application & batch resolution ----
+
+abbrev pub resolved_gen : ℕ → Option ℕ → ℕ
+resolved_gen g None = g
+resolved_gen g (Some ref_g) = cond (eqb g 0) ref_g g
+
+abbrev pub applied_gen : Annotation → Annotation → Option ℕ → Type 0
+applied_gen a_old a_new ref_gen =
+    (a_new.id ≡ a_old.id)
+    × (a_new.trace_id ≡ a_old.trace_id)
+    × (a_new.span_id ≡ a_old.span_id)
+    × (a_new.thread_id ≡ a_old.thread_id)
+    × (a_new.key ≡ a_old.key)
+    × (a_new.score ≡ a_old.score)
+    × (a_new.label ≡ a_old.label)
+    × (a_new.comment ≡ a_old.comment)
+    × (a_new.source ≡ a_old.source)
+    × (a_new.created_at_ms ≡ a_old.created_at_ms)
+    × (a_new.commit_gen ≡ resolved_gen a_old.commit_gen ref_gen)
+    × (a_new.batch_index ≡ a_old.batch_index)
+
+abbrev pub total_batch_anns_prefix : List DecodedBatch → ℕ → ℕ
+total_batch_anns_prefix _ zero = 0
+total_batch_anns_prefix batches (suc n) =
+    total_batch_anns_prefix batches n
+    + elim (get_elem? batches n) [ Some b ↦ length b.anns | None ↦ 0 ]
+
+abbrev pub total_batch_anns : List DecodedBatch → ℕ
+total_batch_anns batches = total_batch_anns_prefix batches (length batches)
+
+-- ---- Bincode v3 size & chunking partition ----
+
+abbrev pub opt_str_size_spec : Option (List ℕ) → ℕ
+opt_str_size_spec None = 1
+opt_str_size_spec (Some s) = sat_add_u64 1 (sat_add_u64 8 (length s))
+
+abbrev pub rec_size_spec : Annotation → ℕ
+rec_size_spec a =
+    let n0 = sat_add_u64 0 (sat_add_u64 8 (length a.id)) in
+    let n1 = sat_add_u64 n0 (opt_str_size_spec a.trace_id) in
+    let n2 = sat_add_u64 n1 (opt_str_size_spec a.span_id) in
+    let n3 = sat_add_u64 n2 (opt_str_size_spec a.thread_id) in
+    let n4 = sat_add_u64 n3 (sat_add_u64 8 (length a.key)) in
+    let n5 = sat_add_u64 n4 (elim a.score [ Some _ ↦ 9 | None ↦ 1 ]) in
+    let n6 = sat_add_u64 n5 (opt_str_size_spec a.label) in
+    let n7 = sat_add_u64 n6 (opt_str_size_spec a.comment) in
+    let n8 = sat_add_u64 n7 (sat_add_u64 8 (length a.source)) in
+    let n9 = sat_add_u64 n8 8 in
+    let n10 = sat_add_u64 n9 8 in
+    sat_add_u64 n10 4
+
+abbrev pub sat_framed_size : List Annotation → ℕ → ℕ → ℕ
+sat_framed_size _ _ zero = 16
+sat_framed_size anns start (suc len) =
+    sat_add_u64 (sat_framed_size anns start len)
+        (elim (get_elem? anns (start + len)) [ Some a ↦ rec_size_spec a | None ↦ 0 ])
+
+abbrev pub chunk_range_valid : List Annotation → ℕ → (ℕ × ℕ) → Type 0
+chunk_range_valid anns max_bytes r =
+    (r.0 < r.1)
+    × (r.1 ≤ length anns)
+    × (r.0 + 1 < r.1 → sat_framed_size anns r.0 (r.1 - r.0) ≤ max_bytes)
+
+abbrev pub chunks_contiguous_to : List Annotation → ℕ → List (ℕ × ℕ) → ℕ → Type 0
+chunks_contiguous_to anns max_bytes chunks end_pos =
+    ((k : ℕ) (r : ℕ × ℕ) → get_elem? chunks k ≡ Some r → chunk_range_valid anns max_bytes r)
+    × ((k : ℕ) (r1 r2 : ℕ × ℕ) →
+        get_elem? chunks k ≡ Some r1 → get_elem? chunks (k + 1) ≡ Some r2 → r1.1 ≡ r2.0)
+    × (end_pos ≡ 0 → length chunks ≡ 0)
+    × (0 < end_pos →
+        (0 < length chunks)
+        × ((r0 : ℕ × ℕ) → get_elem? chunks 0 ≡ Some r0 → r0.0 ≡ 0)
+        × ((rl : ℕ × ℕ) → get_elem? chunks (length chunks - 1) ≡ Some rl → rl.1 ≡ end_pos))
+
+abbrev pub is_valid_partition : List Annotation → ℕ → List (ℕ × ℕ) → Type 0
+is_valid_partition anns max_bytes chunks = chunks_contiguous_to anns max_bytes chunks (length anns)
+
+-- ---- Identity & commit-order comparison ----
+
+abbrev pub IdentityVal : Type 0
+IdentityVal = Option (List ℕ) × Option (List ℕ) × Option (List ℕ) × List ℕ × List ℕ
+
+abbrev pub str_eq : List ℕ → List ℕ → Bool
+str_eq = text_eq
+
+abbrev pub opt_str_eq : Option (List ℕ) → Option (List ℕ) → Bool
+opt_str_eq None None = true
+opt_str_eq (Some a) (Some b) = str_eq a b
+opt_str_eq _ _ = false
+
+abbrev pub id_eq : IdentityVal → IdentityVal → Bool
+id_eq a b =
+    opt_str_eq a.0 b.0
+    && opt_str_eq a.1 b.1
+    && opt_str_eq a.2 b.2
+    && str_eq a.3 b.3
+    && str_eq a.4 b.4
+
+abbrev pub ascii_lower : List ℕ → List ℕ
+ascii_lower s = map to_ascii_lowercase s
+
+abbrev pub identity_spec : Annotation → IdentityVal
+identity_spec a =
+    (a.trace_id, a.span_id, a.thread_id, ascii_lower a.key, ascii_lower a.source)
+
+abbrev pub legacy_ts : Annotation → ℤ
+legacy_ts a = cond (eqb a.commit_gen 0) a.created_at_ms (pos 0)
+
+abbrev pub commit_order_cmp : Annotation → Annotation → Ordering
+commit_order_cmp a b =
+    and_then (nat_cmp a.commit_gen b.commit_gen)
+        (and_then (int_cmp (legacy_ts a) (legacy_ts b))
+            (and_then (nat_cmp a.batch_index b.batch_index)
+                (text_cmp a.id b.id)))
+
+-- ---- Exact CRDT specification of `effective_annotations` ----
+
+abbrev pub in_prefix : List Annotation → ℕ → Annotation → Type 0
+in_prefix xs limit a = (idx : ℕ) × (idx < limit) × (get_elem? xs idx ≡ Some a)
+
+abbrev pub in_list : List Annotation → Annotation → Type 0
+in_list xs a = in_prefix xs (length xs) a
+
+abbrev pub same_set : List Annotation → List Annotation → Type 0
+same_set xs ys =
+    ((i : ℕ) (a : Annotation) → get_elem? xs i ≡ Some a → in_list ys a)
+    × ((j : ℕ) (b : Annotation) → get_elem? ys j ≡ Some b → in_list xs b)
+
+abbrev pub keys_unique : List Annotation → Type 0
+keys_unique xs =
+    (i j : ℕ) (a b : Annotation) →
+    get_elem? xs i ≡ Some a → get_elem? xs j ≡ Some b →
+    commit_order_cmp a b ≡ Equal → a ≡ b
+
+abbrev pub is_effective_result : List Annotation → List Annotation → Type 0
+is_effective_result raw out =
+    ((j : ℕ) (w : Annotation) → get_elem? out j ≡ Some w → in_list raw w)
+    × ((i : ℕ) (a : Annotation) → get_elem? raw i ≡ Some a →
+        (j : ℕ) × (w : Annotation) × (get_elem? out j ≡ Some w)
+        × (identity_spec w ≡ identity_spec a)
+        × IsAtMost commit_order_cmp a w)
+    × ((j1 j2 : ℕ) (w1 w2 : Annotation) →
+        get_elem? out j1 ≡ Some w1 → get_elem? out j2 ≡ Some w2 →
+        identity_spec w1 ≡ identity_spec w2 → j1 ≡ j2)
+    × IsSorted commit_order_cmp out

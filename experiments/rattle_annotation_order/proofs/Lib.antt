@@ -1,0 +1,1055 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, length, not, pos, refl, take,
+    true, ℕ, ℤ, ⊤, ◌&&◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌↔◌, ◌⊎◌, ◌∷◌
+from Rattle.annotation_order.crate.needs use
+    append_cloned-loop-i-preserved-goal,
+    append_cloned-returns-clause-exact-goal,
+    compaction_tree_invariant-returns-clause-equal-goal,
+    different_sources_both_survive-returns-clause-both_present-goal,
+    effective_annotations-in_bounds-value-goal,
+    effective_annotations-loop-i-preserved-goal,
+    effective_annotations-returns-clause-exact-goal,
+    later_commit_beats_newer_clock-returns-clause-b_wins_both-goal,
+    merge_idempotent-returns-clause-equal-goal,
+    merge_order_invariant-returns-clause-equal-goal,
+    positioned_beats_legacy-returns-clause-pos_wins_both-goal
+from Rattle.annotation_order.specs use
+    IdentityVal, ascii_lower, commit_order_cmp, id_eq, identity_spec, in_list, in_prefix,
+    is_effective_result, keys_unique, legacy_ts, opt_str_eq, same_set, str_eq
+from Rattle.annotation_order.types use Annotation
+from Rattle.core.specs.Derive.Shapes use bool_ends
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Lists use moves_to
+from Rattle.core.specs.Lemmas.Traits.Cmp use
+    at_most_itself, at_most_trans, by_ordering, equals_itself, flipped, int_total, nat_total,
+    text_total, then_total, tied, total_on
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_cmp
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, has_some
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, IsAtMost, IsSorted, IsTotalOrder, Less, Ordering, is_eq, nat_cmp, reversed,
+    text_cmp
+from Rattle.std.specs.Collections.Hashed use Assigns, Map, lookup, referent
+from Rattle.std.specs.Lemmas.Hashed use same_value
+from Rattle.std.specs.Lemmas.Lookups use with_maps
+from RattleOwnership.References use RefValue
+from native.List use elements, get_elem?, lengths
+from std.List use Permᴰ, append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (
+    auto,
+    with_elements,
+    with_lists,
+    with_powers,
+    with_maps,
+    elements,
+    lengths,
+    at_back,
+    at_bound,
+    at_front,
+    at_set,
+    at_set_other,
+    at_set_same,
+    has_some,
+    append-nil,
+    append_assoc
+)
+
+-- ---- 1. Total order laws for `commit_order_cmp` ----
+
+pub commit_order_total : IsTotalOrder commit_order_cmp
+commit_order_total =
+    then_total (total_on (λ a. a.commit_gen) nat_total)
+        (then_total (total_on legacy_ts int_total)
+            (then_total (total_on (λ a. a.batch_index) nat_total)
+                (total_on (λ a. a.id) text_total)))
+
+pub cmp_flip : (x y : Annotation) {r : Ordering} → commit_order_cmp x y ≡ r → commit_order_cmp y x ≡ reversed r
+cmp_flip x y e = flipped commit_order_total {x = x} {y = y} e
+
+pub eff_rw : (xs ys out : List Annotation) → xs ≡ ys → is_effective_result xs out → is_effective_result ys out
+eff_rw _ _ _ eq h = rw (sym eq) h
+
+-- ---- 2. `id_eq` equivalence & decision laws ----
+
+pub str_eq_refl : (s : List ℕ) → str_eq s s ≡ true
+str_eq_refl s = ap is_eq (equals_itself text_total s)
+
+pub str_eq_true : (a b : List ℕ) → str_eq a b ≡ true → a ≡ b
+str_eq_true a b h = same_if_list_cmp nat_cmp a b (tied (text_cmp a b) h) (λ _ _ e. grind only e)
+
+pub opt_str_eq_refl : (o : Option (List ℕ)) → opt_str_eq o o ≡ true
+opt_str_eq_refl None = refl
+opt_str_eq_refl (Some s) = str_eq_refl s
+
+pub opt_str_eq_true : (a b : Option (List ℕ)) → opt_str_eq a b ≡ true → a ≡ b
+opt_str_eq_true None None _ = refl
+opt_str_eq_true None (Some _) h = absurd (grind only h)
+opt_str_eq_true (Some _) None h = absurd (grind only h)
+opt_str_eq_true (Some x) (Some y) h = ap Some (str_eq_true x y h)
+
+pub id_eq_refl : (a : IdentityVal) → id_eq a a ≡ true
+id_eq_refl a =
+    grind only (opt_str_eq_refl a.0, opt_str_eq_refl a.1, opt_str_eq_refl a.2, str_eq_refl a.3, str_eq_refl a.4)
+
+pub id_eq_true : (a b : IdentityVal) → id_eq a b ≡ true → a ≡ b
+id_eq_true a b h =
+    let e0 : a.0 ≡ b.0 = opt_str_eq_true a.0 b.0 (grind only h) in
+    let e1 : a.1 ≡ b.1 = opt_str_eq_true a.1 b.1 (grind only h) in
+    let e2 : a.2 ≡ b.2 = opt_str_eq_true a.2 b.2 (grind only h) in
+    let e3 : a.3 ≡ b.3 = str_eq_true a.3 b.3 (grind only h) in
+    let e4 : a.4 ≡ b.4 = str_eq_true a.4 b.4 (grind only h) in
+    grind only (e0, e1, e2, e3, e4)
+
+pub id_eq_cases : (a b : IdentityVal) → (a ≡ b) ⊎ (id_eq a b ≡ false)
+id_eq_cases a b = go (id_eq a b) refl
+  where
+    go : (v : Bool) → id_eq a b ≡ v → (a ≡ b) ⊎ (id_eq a b ≡ false)
+    go true eq = inl (id_eq_true a b eq)
+    go false eq = inr eq
+
+pub id_eq_sym_false : (a b : IdentityVal) → id_eq a b ≡ false → id_eq b a ≡ false
+id_eq_sym_false a b f =
+    elim (id_eq_cases b a) [
+        inl eq ↦ absurd (grind only (eq, f, id_eq_refl a))
+      | inr ne ↦ ne
+    ]
+
+-- ---- 3. Zero-search HashMap lookup bridges ----
+
+pub map_get_bridge :
+    {V : Type 0} {test : IdentityVal → Bool}
+    (m : Map IdentityVal V) (k : IdentityVal) (raw : Option (RefValue V)) (res : Option V) →
+    referent raw ≡ lookup m test →
+    referent raw ≡ res →
+    ((x : IdentityVal) → id_eq k x ≡ test x) →
+    lookup m (id_eq k) ≡ res
+map_get_bridge m k _ _ get_eq res_eq ext =
+    same_value (id_eq k) _ ext m ∙ sym get_eq ∙ res_eq
+
+pub map_insert_same :
+    {V : Type 0} {eq : IdentityVal → IdentityVal → Bool} {hash : IdentityVal → ℕ → Type 0}
+    (old new : Map IdentityVal V) (k_new k : IdentityVal) (v : V) →
+    Assigns eq hash (eq k_new) (Some v) old new →
+    k ≡ k_new →
+    ((a b : IdentityVal) → id_eq a b ≡ eq a b) →
+    lookup new (id_eq k) ≡ Some v
+map_insert_same {eq = eq} old new k_new k v assigns keq eq_ext =
+    let lk = assigns.lookups k in
+    let eq_new : lookup new (id_eq k) ≡ lookup new (eq k) = same_value (id_eq k) (eq k) (eq_ext k) new in
+    let eq_t : eq k_new k ≡ true = grind only (eq_ext k_new k, keq, id_eq_refl k_new) in
+    grind only (eq_new, eq_t, lk)
+
+pub map_insert_other :
+    {V : Type 0} {eq : IdentityVal → IdentityVal → Bool} {hash : IdentityVal → ℕ → Type 0}
+    (old new : Map IdentityVal V) (k_new k : IdentityVal) (v : V) →
+    Assigns eq hash (eq k_new) (Some v) old new →
+    id_eq k_new k ≡ false →
+    ((a b : IdentityVal) → id_eq a b ≡ eq a b) →
+    lookup new (id_eq k) ≡ lookup old (id_eq k)
+map_insert_other {eq = eq} old new k_new k _ assigns kne eq_ext =
+    let lk = assigns.lookups k in
+    let eq_new : lookup new (id_eq k) ≡ lookup new (eq k) = same_value (id_eq k) (eq k) (eq_ext k) new in
+    let eq_old : lookup old (id_eq k) ≡ lookup old (eq k) = same_value (id_eq k) (eq k) (eq_ext k) old in
+    let eq_f : eq k_new k ≡ false = grind only (eq_ext k_new k, kne) in
+    grind only (eq_new, eq_old, eq_f, lk)
+
+pub str_eq_ext : (a b : List ℕ) → str_eq a b ≡ str_eq a b
+str_eq_ext _ _ = refl
+
+-- ---- 3b. `take` lemmas & `append_cloned` proofs ----
+
+pub take_all : {A : Type 0} (xs : List A) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) =
+    let eq : length (x ∷ xs) ≡ suc (length xs) = grind default_tactic in
+    let ih = take_all xs in
+    ap (λ n. take n (x ∷ xs)) eq ∙ (λ k. x ∷ ih k)
+
+pub take_snoc : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ Some x → take (i + 1) xs ≡ take i xs ++ [ x ]
+take_snoc [] _ _ eq = absurd (grind only eq)
+take_snoc (y ∷ ys) zero x eq =
+    let yx : y ≡ x = grind only eq in
+    let eq1 : zero + 1 ≡ suc zero = omega in
+    ap (λ n. take n (y ∷ ys)) eq1 ∙ (λ k. yx k ∷ [])
+take_snoc (y ∷ ys) (suc i) x eq =
+    let ih = take_snoc ys i x eq in
+    let eq_s : suc i + 1 ≡ suc (i + 1) = omega in
+    ap (λ n. take n (y ∷ ys)) eq_s ∙ (λ k. y ∷ ih k)
+
+pub append_cloned-loop-i-preserved {𝓁} : append_cloned-loop-i-preserved-goal {𝓁}
+append_cloned-loop-i-preserved known =
+    let cl_eq : known.clone.result ≡ known.element-src.value = grind only known.clone.ensures.value in
+    let snoc = take_snoc known.args.src.now known.loop-i.i known.element-src.value known.element-src.is in
+    ( grind default_tactic
+    , grind only (known.push.ensures.value, known.loop-i.invariant.1, cl_eq, snoc, known.i.is, append_assoc)
+    )
+
+pub append_cloned-returns-clause-exact {𝓁} : append_cloned-returns-clause-exact-goal {𝓁}
+append_cloned-returns-clause-exact known =
+    let i_eq : known.loop-i.i ≡ length known.args.src.now = grind default_tactic in
+    let ta = take_all known.args.src.now in
+    grind only (known.end-dst, known.loop-i.invariant.1, i_eq, ta)
+
+-- ---- 4. `Permᴰ` symmetry and preservation of distinct identities ----
+
+pub perm_sym : {A : Type 0} {xs ys : List A} → Permᴰ xs ys → Permᴰ ys xs
+perm_sym Permᴰ.nil = Permᴰ.nil
+perm_sym (Permᴰ.cons h t) = Permᴰ.cons (sym h) (perm_sym t)
+perm_sym (Permᴰ.swap d u) = Permᴰ.swap (sym u) (sym d)
+perm_sym (Permᴰ.trans p q) = Permᴰ.trans (perm_sym q) (perm_sym p)
+
+abbrev pub distinct_ids : List Annotation → Type 0
+distinct_ids xs =
+    (j1 j2 : ℕ) (w1 w2 : Annotation) →
+    get_elem? xs j1 ≡ Some w1 → get_elem? xs j2 ≡ Some w2 →
+    identity_spec w1 ≡ identity_spec w2 → j1 ≡ j2
+
+pub perm_preserves_distinct_ids :
+    {xs ys : List Annotation} → Permᴰ xs ys → distinct_ids xs → distinct_ids ys
+perm_preserves_distinct_ids Permᴰ.nil d = d
+perm_preserves_distinct_ids (Permᴰ.cons {a = x} {b = y} {l₁ = xs'} {l₂ = ys'} h t) d =
+    let d_tail : distinct_ids xs' = λ i1 i2 a1 a2 e1 e2 ideq. omega (d (suc i1) (suc i2) a1 a2 e1 e2 ideq) in
+    go (perm_preserves_distinct_ids t d_tail)
+  where
+    go : distinct_ids ys' → distinct_ids (y ∷ ys')
+    go _ zero zero _ _ _ _ _ = refl
+    go _ zero (suc j2) w1 w2 e1 e2 ideq =
+        let m = moves_to (perm_sym t) j2 w2 e2 in
+        let w1_eq : w1 ≡ x = grind only (e1, h) in
+        let eq0 : zero ≡ suc m.0 = d zero (suc m.0) x w2 refl m.1 (grind only (w1_eq, ideq)) in
+        absurd (omega only eq0)
+    go _ (suc j1) zero w1 w2 e1 e2 ideq =
+        let m = moves_to (perm_sym t) j1 w1 e1 in
+        let w2_eq : w2 ≡ x = grind only (e2, h) in
+        let eq0 : suc m.0 ≡ zero = d (suc m.0) zero w1 x m.1 refl (grind only (w2_eq, ideq)) in
+        absurd (omega only eq0)
+    go d_ys (suc j1) (suc j2) w1 w2 e1 e2 ideq =
+        ap suc (d_ys j1 j2 w1 w2 e1 e2 ideq)
+perm_preserves_distinct_ids {xs = x ∷ y ∷ xs'} {ys = z ∷ w ∷ _} (Permᴰ.swap down up) d = go
+  where
+    go : distinct_ids (z ∷ w ∷ xs')
+    go zero zero _ _ _ _ _ = refl
+    go zero (suc zero) w1 w2 e1 e2 ideq =
+        let w1_eq : w1 ≡ y = grind only (e1, up) in
+        let w2_eq : w2 ≡ x = grind only (e2, down) in
+        let eq1 : suc zero ≡ zero = d (suc zero) zero y x refl refl (grind only (w1_eq, w2_eq, ideq)) in
+        absurd (omega only eq1)
+    go zero (suc (suc j2)) w1 w2 e1 e2 ideq =
+        let w1_eq : w1 ≡ y = grind only (e1, up) in
+        let eq1 : suc zero ≡ suc (suc j2) = d (suc zero) (suc (suc j2)) y w2 refl e2 (grind only (w1_eq, ideq)) in
+        absurd (omega only eq1)
+    go (suc zero) zero w1 w2 e1 e2 ideq =
+        let w1_eq : w1 ≡ x = grind only (e1, down) in
+        let w2_eq : w2 ≡ y = grind only (e2, up) in
+        let eq1 : zero ≡ suc zero = d zero (suc zero) x y refl refl (grind only (w1_eq, w2_eq, ideq)) in
+        absurd (omega only eq1)
+    go (suc zero) (suc zero) _ _ _ _ _ = refl
+    go (suc zero) (suc (suc j2)) w1 w2 e1 e2 ideq =
+        let w1_eq : w1 ≡ x = grind only (e1, down) in
+        let eq1 : zero ≡ suc (suc j2) = d zero (suc (suc j2)) x w2 refl e2 (grind only (w1_eq, ideq)) in
+        absurd (omega only eq1)
+    go (suc (suc j1)) zero w1 w2 e1 e2 ideq =
+        let w2_eq : w2 ≡ y = grind only (e2, up) in
+        let eq1 : suc (suc j1) ≡ suc zero = d (suc (suc j1)) (suc zero) w1 y e1 refl (grind only (w2_eq, ideq)) in
+        absurd (omega only eq1)
+    go (suc (suc j1)) (suc zero) w1 w2 e1 e2 ideq =
+        let w2_eq : w2 ≡ x = grind only (e2, down) in
+        let eq1 : suc (suc j1) ≡ zero = d (suc (suc j1)) zero w1 x e1 refl (grind only (w2_eq, ideq)) in
+        absurd (omega only eq1)
+    go (suc (suc j1)) (suc (suc j2)) w1 w2 e1 e2 ideq =
+        d (suc (suc j1)) (suc (suc j2)) w1 w2 e1 e2 ideq
+perm_preserves_distinct_ids (Permᴰ.trans p q) d =
+    perm_preserves_distinct_ids q (perm_preserves_distinct_ids p d)
+
+-- Extract the `Some` / `None` branch of `elim opt [ None ↦ N | Some s ↦ S s ]` without `rw`.
+pub lookup_some_elim :
+    {N : Type 0} {S : ℕ → Type 0} (opt : Option ℕ) (slot : ℕ) →
+    opt ≡ Some slot →
+    elim opt [ None ↦ N | Some s ↦ S s ] → S slot
+lookup_some_elim None _ eq _ = absurd (grind only eq)
+lookup_some_elim (Some s) slot eq h =
+    let se : s ≡ slot = grind only eq in
+    rw (sym se) h
+
+pub lookup_none_elim :
+    {N : Type 0} {S : ℕ → Type 0} (opt : Option ℕ) →
+    opt ≡ None →
+    elim opt [ None ↦ N | Some s ↦ S s ] → N
+lookup_none_elim None _ h = h
+lookup_none_elim (Some _) eq _ = absurd (grind only eq)
+
+-- ---- 5. `effective_annotations` goals ----
+
+pub effective_annotations-in_bounds-value {𝓁} : effective_annotations-in_bounds-value-goal {𝓁}
+effective_annotations-in_bounds-value known =
+    let id = known.identity-id.result in
+    let get_eq = known.get.ensures.value (grind only with_maps) in
+    let lk : lookup known.loop-i.latest (id_eq id) ≡ Some known.in-Some.field-0.now =
+        map_get_bridge known.loop-i.latest id known.get.result (Some known.in-Some.field-0.now)
+            get_eq (grind only known.in-Some.is) (λ x. grind only (bool_ends {𝓁})) in
+    let inv_k = lookup_some_elim (lookup known.loop-i.latest (id_eq id)) known.in-Some.field-0.now lk (known.loop-i.invariant.2 id) in
+    let slot_lt : known.in-Some.field-0.now < length known.loop-i.out = inv_k.0 in
+    grind only (default_tactic, slot_lt, known.deref.ensures.value)
+
+pub effective_annotations-loop-i-preserved {𝓁} : effective_annotations-loop-i-preserved-goal {𝓁}
+effective_annotations-loop-i-preserved known =
+    let raw = known.args.raw.now in
+    let i = known.loop-i.i in
+    let a = known.element-raw.value in
+    let id = known.identity-id.result in
+    let id_is : id ≡ identity_spec a = known.identity-id.ensures.exact in
+    let get_eq = known.get.ensures.value (grind only with_maps) in
+    ( grind default_tactic
+    , elim known.match-get.branch [
+          inl found ↦
+              let slot = found.in-Some.field-0.now in
+              let lk : lookup known.loop-i.latest (id_eq id) ≡ Some slot =
+                  map_get_bridge known.loop-i.latest id known.get.result (Some slot)
+                      get_eq (grind only found.in-Some.is) (λ x. grind only (bool_ends {𝓁})) in
+              let cur = found.element-value.value in
+              let inv_id = lookup_some_elim (lookup known.loop-i.latest (id_eq id)) slot lk (known.loop-i.invariant.2 id) in
+              let cur_id : identity_spec cur ≡ id = (inv_id.1 cur (grind (default_tactic, found.element-value.is))).0 in
+              elim found.if-eq.branch [
+                  inl gt_w ↦
+                      λ s w at_s.
+                          let sp : (s ≡ slot) ⊎ (s ≢ slot) = omega in
+                          elim sp [
+                              inl s_eq ↦
+                                  let w_eq : w ≡ a = grind (default_tactic, s_eq, at_s, gt_w.clone-deref_mut.ensures.value) in
+                                  ( (i, omega, grind (w_eq, known.element-raw.is))
+                                  , grind only (w_eq, id_is, lk, s_eq, found.latest-is)
+                                  )
+                            | inr s_ne ↦
+                                  let old_at : get_elem? known.loop-i.out s ≡ Some w =
+                                      grind (default_tactic, s_ne, at_s) in
+                                  let old_p = known.loop-i.invariant.1 s w old_at in
+                                  ( (old_p.0.0, omega old_p.0.1, old_p.0.2)
+                                  , grind only (old_p.1, found.latest-is)
+                                  )
+                          ]
+                | inr le_w ↦
+                      λ s w at_s.
+                          let old_at : get_elem? known.loop-i.out s ≡ Some w = grind (default_tactic, at_s) in
+                          let old_p = known.loop-i.invariant.1 s w old_at in
+                          ( (old_p.0.0, omega old_p.0.1, old_p.0.2)
+                          , grind only (old_p.1, found.latest-is)
+                          )
+              ]
+        | inr not_found ↦
+              let lk_none : lookup known.loop-i.latest (id_eq id) ≡ None =
+                  map_get_bridge known.loop-i.latest id known.get.result None
+                      get_eq (grind only not_found.in-None.is) (λ x. grind only (bool_ends {𝓁})) in
+              let ins_res = not_found.insert.ensures.value (grind only with_maps) in
+              let new_slot = not_found.len-slot.result in
+              λ s w at_s.
+                  let s_le : s < length known.loop-i.out + 1 = grind (default_tactic, at_s) in
+                  let sp : (s < length known.loop-i.out) ⊎ (s ≡ length known.loop-i.out) = omega s_le in
+                  elim sp [
+                      inl s_lt ↦
+                          let old_at : get_elem? known.loop-i.out s ≡ Some w =
+                              grind (default_tactic, s_lt, at_s) in
+                          let old_p = known.loop-i.invariant.1 s w old_at in
+                          let ne_id : id_eq id (identity_spec w) ≡ false =
+                              elim (id_eq_cases id (identity_spec w)) [
+                                  inl eq_id ↦ absurd (grind only (eq_id, lk_none, old_p.1))
+                                | inr f_id ↦ f_id
+                              ] in
+                          let lk_kept : lookup not_found.borrow-insert.new (id_eq (identity_spec w)) ≡ Some s =
+                              map_insert_other known.loop-i.latest not_found.borrow-insert.new id (identity_spec w) new_slot
+                                  ins_res.1 ne_id (λ x y. grind only (bool_ends {𝓁})) ∙ old_p.1 in
+                          ( (old_p.0.0, omega old_p.0.1, old_p.0.2)
+                          , grind only (lk_kept, not_found.latest-is)
+                          )
+                    | inr s_eq ↦
+                          let w_eq : w ≡ a = grind (default_tactic, s_eq, at_s, not_found.clone.ensures.value) in
+                          let lk_new : lookup not_found.borrow-insert.new (id_eq id) ≡ Some new_slot =
+                              map_insert_same known.loop-i.latest not_found.borrow-insert.new id id new_slot
+                                  ins_res.1 refl (λ x y. grind only (bool_ends {𝓁})) in
+                          ( (i, omega, grind (w_eq, known.element-raw.is))
+                          , grind only (w_eq, id_is, lk_new, s_eq, not_found.len-slot.ensures.value, not_found.latest-is)
+                          )
+                  ]
+      ]
+    , λ k.
+        elim known.match-get.branch [
+            inl found ↦
+                let slot = found.in-Some.field-0.now in
+                let lk : lookup known.loop-i.latest (id_eq id) ≡ Some slot =
+                    map_get_bridge known.loop-i.latest id known.get.result (Some slot)
+                        get_eq (grind only found.in-Some.is) (λ x. grind only (bool_ends {𝓁})) in
+                let cur = found.element-value.value in
+                let inv_id = lookup_some_elim (lookup known.loop-i.latest (id_eq id)) slot lk (known.loop-i.invariant.2 id) in
+                let cur_p = inv_id.1 cur (grind (default_tactic, found.element-value.is)) in
+                let lat_same : known.match-get.latest ≡ known.loop-i.latest = found.latest-is in
+                rw lat_same (
+                    elim (id_eq_cases k id) [
+                        inl keq ↦
+                            let lk_k : lookup known.loop-i.latest (id_eq k) ≡ Some slot = rw keq lk in
+                            rw lk_k (
+                                elim found.if-eq.branch [
+                                    inl gt_w ↦
+                                        let a_gt_cur : commit_order_cmp a cur ≡ Greater =
+                                            grind (default_tactic, found.commit_order_cmp.ensures.exact, found.eq.ensures.value, gt_w.if-eq.is) in
+                                        let cur_le_a : IsAtMost commit_order_cmp cur a =
+                                            λ g. absurd (grind only (cmp_flip a cur a_gt_cur, g)) in
+                                        ( grind (default_tactic, inv_id.0)
+                                        , λ w at_w.
+                                            let w_eq : w ≡ a = grind (default_tactic, at_w, gt_w.clone-deref_mut.ensures.value) in
+                                            ( grind only (w_eq, id_is, keq)
+                                            , λ j aj j_lt at_j aj_id.
+                                                let j_sp : (j < i) ⊎ (j ≡ i) = omega j_lt in
+                                                elim j_sp [
+                                                    inl jlt ↦
+                                                        let aj_le_cur = cur_p.1 j aj jlt at_j (grind only (aj_id, keq)) in
+                                                        rw w_eq (at_most_trans commit_order_total aj cur a aj_le_cur cur_le_a)
+                                                  | inr jeq ↦
+                                                        let aj_eq : aj ≡ a = grind (default_tactic, jeq, at_j, known.element-raw.is) in
+                                                        rw w_eq (rw aj_eq (at_most_itself commit_order_total a))
+                                                ]
+                                            )
+                                        )
+                                  | inr le_w ↦
+                                        let a_le_cur : IsAtMost commit_order_cmp a cur =
+                                            λ g. absurd (grind (default_tactic, found.commit_order_cmp.ensures.exact, found.eq.ensures.value, le_w.if-eq.is, g)) in
+                                        ( grind (default_tactic, inv_id.0)
+                                        , λ w at_w.
+                                            let w_eq : w ≡ cur = grind (default_tactic, at_w, found.element-value.is) in
+                                            ( grind only (w_eq, cur_p.0, keq)
+                                            , λ j aj j_lt at_j aj_id.
+                                                let j_sp : (j < i) ⊎ (j ≡ i) = omega j_lt in
+                                                elim j_sp [
+                                                    inl jlt ↦
+                                                        rw w_eq (cur_p.1 j aj jlt at_j (grind only (aj_id, keq)))
+                                                  | inr jeq ↦
+                                                        let aj_eq : aj ≡ a = grind (default_tactic, jeq, at_j, known.element-raw.is) in
+                                                        rw w_eq (rw aj_eq a_le_cur)
+                                                ]
+                                            )
+                                        )
+                                ]
+                            )
+                      | inr kne ↦
+                            go_other_found k (lookup known.loop-i.latest (id_eq k)) refl (known.loop-i.invariant.2 k)
+                                (λ eq_k. absurd (grind only (eq_k, kne, id_eq_refl id)))
+                                (λ s' s'_eq.
+                                    let old_at_k = lookup_some_elim (lookup known.loop-i.latest (id_eq k)) s' s'_eq (known.loop-i.invariant.2 k) in
+                                    let ne_slot : s' ≢ slot =
+                                        λ seq.
+                                            let cur_at_s' : get_elem? known.loop-i.out s' ≡ Some cur =
+                                                grind (default_tactic, seq, found.element-value.is) in
+                                            let cid = (old_at_k.1 cur cur_at_s').0 in
+                                            absurd (grind only (cid, cur_p.0, kne, id_eq_refl id)) in
+                                    let out_same : (w : Annotation) → get_elem? known.match-get.out s' ≡ Some w → get_elem? known.loop-i.out s' ≡ Some w =
+                                        elim found.if-eq.branch [
+                                            inl _ ↦ λ w aw. grind (default_tactic, ne_slot, aw)
+                                          | inr _ ↦ λ w aw. grind (default_tactic, aw)
+                                        ] in
+                                    ( grind (default_tactic, old_at_k.0)
+                                    , λ w at_w.
+                                        let op = old_at_k.1 w (out_same w at_w) in
+                                        ( op.0
+                                        , λ j aj j_lt at_j aj_id.
+                                            let j_sp : (j < i) ⊎ (j ≡ i) = omega j_lt in
+                                            elim j_sp [
+                                                inl jlt ↦ op.1 j aj jlt at_j aj_id
+                                              | inr jeq ↦
+                                                    let aj_eq : aj ≡ a = grind (default_tactic, jeq, at_j, known.element-raw.is) in
+                                                    absurd (grind only (aj_eq, aj_id, id_is, kne, id_eq_refl id))
+                                            ]
+                                        )
+                                    ))
+                    ]
+                )
+          | inr not_found ↦
+                let lk_none : lookup known.loop-i.latest (id_eq id) ≡ None =
+                    map_get_bridge known.loop-i.latest id known.get.result None
+                        get_eq (grind only not_found.in-None.is) (λ x. grind only (bool_ends {𝓁})) in
+                let ins_res = not_found.insert.ensures.value (grind only with_maps) in
+                let new_slot = not_found.len-slot.result in
+                elim (id_eq_cases k id) [
+                    inl keq ↦
+                        let lk_new : lookup known.match-get.latest (id_eq k) ≡ Some new_slot =
+                            grind only (not_found.latest-is, map_insert_same known.loop-i.latest not_found.borrow-insert.new id k new_slot ins_res.1 keq (λ x y. grind only (bool_ends {𝓁}))) in
+                        let inv_none = lookup_none_elim (lookup known.loop-i.latest (id_eq id)) lk_none (known.loop-i.invariant.2 id) in
+                        rw lk_new (
+                            ( grind default_tactic
+                            , λ w at_w.
+                                let w_eq : w ≡ a = grind (default_tactic, at_w, not_found.len-slot.ensures.value, not_found.clone.ensures.value) in
+                                ( grind only (w_eq, id_is, keq)
+                                , λ j aj j_lt at_j aj_id.
+                                    let j_sp : (j < i) ⊎ (j ≡ i) = omega j_lt in
+                                    elim j_sp [
+                                        inl jlt ↦ absurd (inv_none j aj jlt at_j (grind only (aj_id, keq)))
+                                      | inr jeq ↦
+                                            let aj_eq : aj ≡ a = grind (default_tactic, jeq, at_j, known.element-raw.is) in
+                                            rw w_eq (rw aj_eq (at_most_itself commit_order_total a))
+                                    ]
+                                )
+                            )
+                        )
+                  | inr kne ↦
+                        let kne_rev : id_eq id k ≡ false = id_eq_sym_false k id kne in
+                        let lk_same : lookup known.match-get.latest (id_eq k) ≡ lookup known.loop-i.latest (id_eq k) =
+                            grind only (not_found.latest-is, map_insert_other known.loop-i.latest not_found.borrow-insert.new id k new_slot ins_res.1 kne_rev (λ x y. grind only (bool_ends {𝓁}))) in
+                        rw lk_same (
+                            go_other_found k (lookup known.loop-i.latest (id_eq k)) refl (known.loop-i.invariant.2 k)
+                                (λ eq_k. absurd (grind only (eq_k, kne, id_eq_refl id)))
+                                (λ s' s'_eq.
+                                    let old_at_k = lookup_some_elim (lookup known.loop-i.latest (id_eq k)) s' s'_eq (known.loop-i.invariant.2 k) in
+                                    ( grind (default_tactic, old_at_k.0)
+                                    , λ w at_w.
+                                        let old_w : get_elem? known.loop-i.out s' ≡ Some w =
+                                            grind (default_tactic, old_at_k.0, at_w) in
+                                        let op = old_at_k.1 w old_w in
+                                        ( op.0
+                                        , λ j aj j_lt at_j aj_id.
+                                            let j_sp : (j < i) ⊎ (j ≡ i) = omega j_lt in
+                                            elim j_sp [
+                                                inl jlt ↦ op.1 j aj jlt at_j aj_id
+                                              | inr jeq ↦
+                                                    let aj_eq : aj ≡ a = grind (default_tactic, jeq, at_j, known.element-raw.is) in
+                                                    absurd (grind only (aj_eq, aj_id, id_is, kne, id_eq_refl id))
+                                            ]
+                                        )
+                                    ))
+                        )
+                ]
+        ]
+    )
+  where
+    go_other_found : (k : IdentityVal) (opt : Option ℕ) →
+        lookup known.loop-i.latest (id_eq k) ≡ opt →
+        elim opt [
+            None ↦ (j : ℕ) (aj : Annotation) → j < known.loop-i.i → get_elem? known.args.raw.now j ≡ Some aj → identity_spec aj ≡ k → ⊥
+          | Some s' ↦
+                (s' < length known.loop-i.out)
+                × ((w : Annotation) → get_elem? known.loop-i.out s' ≡ Some w →
+                    (identity_spec w ≡ k)
+                    × ((j : ℕ) (aj : Annotation) → j < known.loop-i.i → get_elem? known.args.raw.now j ≡ Some aj →
+                        identity_spec aj ≡ k → IsAtMost commit_order_cmp aj w))
+        ] →
+        (k ≡ known.identity-id.result → ⊥) →
+        ((s' : ℕ) → lookup known.loop-i.latest (id_eq k) ≡ Some s' →
+            (s' < length known.match-get.out)
+            × ((w : Annotation) → get_elem? known.match-get.out s' ≡ Some w →
+                (identity_spec w ≡ k)
+                × ((j : ℕ) (aj : Annotation) → j < known.i.result → get_elem? known.args.raw.now j ≡ Some aj →
+                    identity_spec aj ≡ k → IsAtMost commit_order_cmp aj w))) →
+        elim opt [
+            None ↦ (j : ℕ) (aj : Annotation) → j < known.i.result → get_elem? known.args.raw.now j ≡ Some aj → identity_spec aj ≡ k → ⊥
+          | Some s' ↦
+                (s' < length known.match-get.out)
+                × ((w : Annotation) → get_elem? known.match-get.out s' ≡ Some w →
+                    (identity_spec w ≡ k)
+                    × ((j : ℕ) (aj : Annotation) → j < known.i.result → get_elem? known.args.raw.now j ≡ Some aj →
+                        identity_spec aj ≡ k → IsAtMost commit_order_cmp aj w))
+        ]
+    go_other_found _ None _ prev ne_k _ = λ j aj j_lt at_j aj_id.
+        let j_sp : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega j_lt in
+        elim j_sp [
+            inl jlt ↦ prev j aj jlt at_j aj_id
+          | inr jeq ↦
+                let aj_eq : aj ≡ known.element-raw.value = grind (default_tactic, jeq, at_j, known.element-raw.is) in
+                ne_k (grind only (aj_eq, aj_id, known.identity-id.ensures.exact))
+        ]
+    go_other_found _ (Some s') eq_s _ _ on_some = on_some s' eq_s
+
+pub effective_annotations-returns-clause-exact {𝓁} : effective_annotations-returns-clause-exact-goal {𝓁}
+effective_annotations-returns-clause-exact known =
+    let raw = known.args.raw.now in
+    let unsorted = known.loop-i.out in
+    let sorted = known.borrow-deref_mut-2.new in
+    let i_eq : known.loop-i.i ≡ length raw = grind default_tactic in
+    let u_eq : known.deref_mut-2.result.old ≡ unsorted = grind (default_tactic, known.deref_mut-2.ensures.before) in
+    let s_eq : known.deref_mut-2.result.new ≡ sorted = grind (default_tactic, known.deref_mut-2.ensures.after) in
+    let moves : Permᴰ unsorted sorted = rw (sym u_eq, sym s_eq) known.sort_by.ensures.moves in
+    let d_unsorted : distinct_ids unsorted =
+        λ j1 j2 w1 w2 e1 e2 ideq.
+            let l1 = (known.loop-i.invariant.1 j1 w1 e1).1 in
+            let l2 = (known.loop-i.invariant.1 j2 w2 e2).1 in
+            grind only (l1, l2, ideq) in
+    let d_sorted : distinct_ids sorted = perm_preserves_distinct_ids moves d_unsorted in
+    let sorts_res = known.sort_by.ensures.sorts commit_order_cmp (commit_order_total, λ _ _ _ post. grind post) in
+    let is_sorted : IsSorted commit_order_cmp sorted = rw (sym s_eq) sorts_res.0 in
+    ( λ j w at_j.
+        let m = moves_to (perm_sym moves) j w at_j in
+        let p = (known.loop-i.invariant.1 m.0 w m.1).0 in
+        (p.0, omega (p.1, i_eq), p.2)
+    , λ idx a at_idx.
+        let k = identity_spec a in
+        go_winner k (lookup known.loop-i.latest (id_eq k)) refl (known.loop-i.invariant.2 k) idx a at_idx refl
+    , d_sorted
+    , is_sorted
+    )
+  where
+    go_elem : (slot : ℕ) (opt_w : Option Annotation) →
+        slot < length known.loop-i.out →
+        get_elem? known.loop-i.out slot ≡ opt_w →
+        (w : Annotation) × (get_elem? known.loop-i.out slot ≡ Some w)
+    go_elem _ None lt eq = absurd (grind (default_tactic, lt, eq))
+    go_elem _ (Some w) _ eq = (w, eq)
+
+    go_winner : (k : IdentityVal) (opt_s : Option ℕ) →
+        lookup known.loop-i.latest (id_eq k) ≡ opt_s →
+        elim opt_s [
+            None ↦ (j : ℕ) (aj : Annotation) → j < known.loop-i.i → get_elem? known.args.raw.now j ≡ Some aj → identity_spec aj ≡ k → ⊥
+          | Some slot ↦
+                (slot < length known.loop-i.out)
+                × ((w : Annotation) → get_elem? known.loop-i.out slot ≡ Some w →
+                    (identity_spec w ≡ k)
+                    × ((j : ℕ) (aj : Annotation) → j < known.loop-i.i → get_elem? known.args.raw.now j ≡ Some aj →
+                        identity_spec aj ≡ k → IsAtMost commit_order_cmp aj w))
+        ] →
+        (idx : ℕ) (a : Annotation) → get_elem? known.args.raw.now idx ≡ Some a →
+        identity_spec a ≡ k →
+        (j : ℕ) × (w : Annotation) × (get_elem? known.borrow-deref_mut-2.new j ≡ Some w)
+        × (identity_spec w ≡ identity_spec a) × IsAtMost commit_order_cmp a w
+    go_winner _ None _ inv_k idx a at_idx k_eq =
+        let i_eq : known.loop-i.i ≡ length known.args.raw.now = grind default_tactic in
+        let idx_lt : idx < known.loop-i.i = grind (default_tactic, at_idx, i_eq) in
+        absurd (inv_k idx a idx_lt at_idx k_eq)
+    go_winner k (Some slot) _ inv_k idx a at_idx k_eq =
+        let i_eq : known.loop-i.i ≡ length known.args.raw.now = grind default_tactic in
+        let idx_lt : idx < known.loop-i.i = grind (default_tactic, at_idx, i_eq) in
+        let we = go_elem slot (get_elem? known.loop-i.out slot) inv_k.0 refl in
+        let wp = inv_k.1 we.0 we.1 in
+        let u_eq : known.deref_mut-2.result.old ≡ known.loop-i.out = grind (default_tactic, known.deref_mut-2.ensures.before) in
+        let s_eq : known.deref_mut-2.result.new ≡ known.borrow-deref_mut-2.new = grind (default_tactic, known.deref_mut-2.ensures.after) in
+        let moves : Permᴰ known.loop-i.out known.borrow-deref_mut-2.new = rw (sym u_eq, sym s_eq) known.sort_by.ensures.moves in
+        let m = moves_to moves slot we.0 we.1 in
+        (m.0, we.0, m.1, wp.0 ∙ sym k_eq, wp.1 idx a idx_lt at_idx k_eq)
+
+-- ---- 6. Core CRDT uniqueness theorem: any two effective results over the same set are identical ----
+
+abbrev pub strictly_sorted : List Annotation → Type 0
+strictly_sorted xs =
+    (i j : ℕ) (a b : Annotation) → i < j →
+    get_elem? xs i ≡ Some a → get_elem? xs j ≡ Some b →
+    commit_order_cmp a b ≡ Less
+
+pub strictly_sorted_same_set_eq :
+    (xs ys : List Annotation) →
+    strictly_sorted xs → strictly_sorted ys → same_set xs ys → xs ≡ ys
+strictly_sorted_same_set_eq [] [] _ _ _ = refl
+strictly_sorted_same_set_eq [] (y ∷ _) _ _ ss =
+    let m = ss.1 0 y refl in
+    absurd (grind only m.2)
+strictly_sorted_same_set_eq (x ∷ _) [] _ _ ss =
+    let m = ss.0 0 x refl in
+    absurd (grind only m.2)
+strictly_sorted_same_set_eq (x ∷ xs) (y ∷ ys) sxs sys ss =
+    let hx = ss.0 0 x refl in
+    let hy = ss.1 0 y refl in
+    let head_eq : x ≡ y = head_same hx.0 hy.0 hx.2 hy.2 in
+    let tail_sxs : strictly_sorted xs = λ i j a b lt ea eb. sxs (suc i) (suc j) a b (omega only lt) ea eb in
+    let tail_sys : strictly_sorted ys = λ i j a b lt ea eb. sys (suc i) (suc j) a b (omega only lt) ea eb in
+    let tail_ss : same_set xs ys =
+        ( λ i a ea.
+            let m = ss.0 (suc i) a ea in
+            tail_mem m.0 a m.1 m.2 (sxs 0 (suc i) x a omega refl ea)
+        , λ j b eb.
+            let m = ss.1 (suc j) b eb in
+            tail_mem_rev m.0 b m.1 m.2 (sys 0 (suc j) y b omega refl eb)
+        ) in
+    let tail_eq : xs ≡ ys = strictly_sorted_same_set_eq xs ys tail_sxs tail_sys tail_ss in
+    λ k. head_eq k ∷ tail_eq k
+  where
+    head_same : (iy ix : ℕ) → get_elem? (y ∷ ys) iy ≡ Some x → get_elem? (x ∷ xs) ix ≡ Some y → x ≡ y
+    head_same zero _ ey _ = grind only ey
+    head_same _ zero _ ex = grind only ex
+    head_same (suc iy') (suc ix') ey ex =
+        let y_lt_x : commit_order_cmp y x ≡ Less = sys 0 (suc iy') y x omega refl ey in
+        let x_lt_y : commit_order_cmp x y ≡ Less = sxs 0 (suc ix') x y omega refl ex in
+        let x_gt_y : commit_order_cmp x y ≡ Greater = cmp_flip y x y_lt_x in
+        absurd (grind only (x_gt_y, x_lt_y))
+
+    tail_mem : (j : ℕ) (a : Annotation) → j < length (y ∷ ys) → get_elem? (y ∷ ys) j ≡ Some a →
+        commit_order_cmp x a ≡ Less → in_list ys a
+    tail_mem zero a _ eq lt =
+        let a_eq : a ≡ y = grind only eq in
+        absurd (grind only (a_eq, head_same (ss.0 0 x refl).0 (ss.1 0 y refl).0 (ss.0 0 x refl).2 (ss.1 0 y refl).2, lt, equals_itself commit_order_total x))
+    tail_mem (suc j') a j_lt eq _ = (j', omega j_lt, eq)
+
+    tail_mem_rev : (i : ℕ) (b : Annotation) → i < length (x ∷ xs) → get_elem? (x ∷ xs) i ≡ Some b →
+        commit_order_cmp y b ≡ Less → in_list xs b
+    tail_mem_rev zero b _ eq lt =
+        let b_eq : b ≡ x = grind only eq in
+        absurd (grind only (b_eq, head_same (ss.0 0 x refl).0 (ss.1 0 y refl).0 (ss.0 0 x refl).2 (ss.1 0 y refl).2, lt, equals_itself commit_order_total y))
+    tail_mem_rev (suc i') b i_lt eq _ = (i', omega i_lt, eq)
+
+pub effective_strict :
+    (raw out : List Annotation) →
+    keys_unique raw → is_effective_result raw out → strictly_sorted out
+effective_strict raw out ku eff i j a b lt ea eb =
+    let le : IsAtMost commit_order_cmp a b = eff.3 i j a b lt ea eb in
+    by_ordering (commit_order_cmp a b)
+        (λ l. l)
+        (λ eq.
+            let ma = eff.0 i a ea in
+            let mb = eff.0 j b eb in
+            let ab_eq : a ≡ b = ku ma.0 mb.0 a b ma.2 mb.2 eq in
+            let ij_eq : i ≡ j = eff.2 i j a b ea eb (ap identity_spec ab_eq) in
+            absurd (omega only (lt, ij_eq)))
+        (λ g. absurd (le g))
+
+pub effective_unique :
+    (xs ys out1 out2 : List Annotation) →
+    same_set xs ys → keys_unique xs →
+    is_effective_result xs out1 → is_effective_result ys out2 →
+    out1 ≡ out2
+effective_unique xs ys out1 out2 ss ku eff1 eff2 =
+    let ku_ys : keys_unique ys =
+        λ i j a b ea eb eq.
+            let ma = ss.1 i a ea in
+            let mb = ss.1 j b eb in
+            ku ma.0 mb.0 a b ma.2 mb.2 eq in
+    let out_ss : same_set out1 out2 =
+        ( λ i w1 e1.
+            let m_xs = eff1.0 i w1 e1 in
+            let m_ys = ss.0 m_xs.0 w1 m_xs.2 in
+            let w2_p = eff2.1 m_ys.0 w1 m_ys.2 in
+            let w2 = w2_p.1 in
+            let m2_ys = eff2.0 w2_p.0 w2 w2_p.2 in
+            let m2_xs = ss.1 m2_ys.0 w2 m2_ys.2 in
+            let w1'_p = eff1.1 m2_xs.0 w2 m2_xs.2 in
+            let idx_eq : w1'_p.0 ≡ i = eff1.2 w1'_p.0 i w1'_p.1 w1 w1'_p.2 e1 (w1'_p.3 ∙ w2_p.3) in
+            let w1'_eq : w1'_p.1 ≡ w1 = grind only (idx_eq, w1'_p.2, e1) in
+            let w2_le_w1 : IsAtMost commit_order_cmp w2 w1 = rw (sym w1'_eq) w1'_p.4 in
+            let cmp_eq : commit_order_cmp w1 w2 ≡ Equal =
+                by_ordering (commit_order_cmp w1 w2)
+                    (λ l. absurd (w2_le_w1 (cmp_flip w1 w2 l)))
+                    (λ e. e)
+                    (λ g. absurd (w2_p.4 g)) in
+            let w_eq : w1 ≡ w2 = ku m_xs.0 m2_xs.0 w1 w2 m_xs.2 m2_xs.2 cmp_eq in
+            (w2_p.0, grind (default_tactic, w2_p.2), rw w_eq w2_p.2)
+        , λ j w2 e2.
+            let m_ys = eff2.0 j w2 e2 in
+            let m_xs = ss.1 m_ys.0 w2 m_ys.2 in
+            let w1_p = eff1.1 m_xs.0 w2 m_xs.2 in
+            let w1 = w1_p.1 in
+            let m1_xs = eff1.0 w1_p.0 w1 w1_p.2 in
+            let m1_ys = ss.0 m1_xs.0 w1 m1_xs.2 in
+            let w2'_p = eff2.1 m1_ys.0 w1 m1_ys.2 in
+            let idx_eq : w2'_p.0 ≡ j = eff2.2 w2'_p.0 j w2'_p.1 w2 w2'_p.2 e2 (w2'_p.3 ∙ w1_p.3) in
+            let w2'_eq : w2'_p.1 ≡ w2 = grind only (idx_eq, w2'_p.2, e2) in
+            let w1_le_w2 : IsAtMost commit_order_cmp w1 w2 = rw (sym w2'_eq) w2'_p.4 in
+            let cmp_eq : commit_order_cmp w2 w1 ≡ Equal =
+                by_ordering (commit_order_cmp w2 w1)
+                    (λ l. absurd (w1_le_w2 (cmp_flip w2 w1 l)))
+                    (λ e. e)
+                    (λ g. absurd (w1_p.4 g)) in
+            let w_eq : w2 ≡ w1 = ku m_xs.0 m1_xs.0 w2 w1 m_xs.2 m1_xs.2 cmp_eq in
+            (w1_p.0, grind (default_tactic, w1_p.2), rw w_eq w1_p.2)
+        ) in
+    strictly_sorted_same_set_eq out1 out2
+        (effective_strict xs out1 ku eff1)
+        (effective_strict ys out2 ku_ys eff2)
+        out_ss
+
+-- ---- 7. End-to-end CRDT theorem proofs ----
+
+pub merge_order_invariant-returns-clause-equal {𝓁} : merge_order_invariant-returns-clause-equal-goal {𝓁}
+merge_order_invariant-returns-clause-equal known =
+    effective_unique known.args.xs.now known.args.ys.now
+        known.effective_annotations.result known.effective_annotations-2.result
+        known.requires.same known.requires.unique
+        known.effective_annotations.ensures.exact known.effective_annotations-2.ensures.exact
+
+pub merge_idempotent-returns-clause-equal {𝓁} : merge_idempotent-returns-clause-equal-goal {𝓁}
+merge_idempotent-returns-clause-equal known =
+    let xs = known.args.xs.now in
+    let first = known.effective_annotations-first.result in
+    let second = known.effective_annotations-second.result in
+    let eff1 = known.effective_annotations-first.ensures.exact in
+    let eff2 : is_effective_result first second =
+        grind (default_tactic, known.effective_annotations-second.ensures.exact) in
+    let ku_first : keys_unique first =
+        λ i j a b ea eb eq.
+            let ma = eff1.0 i a ea in
+            let mb = eff1.0 j b eb in
+            known.requires.unique ma.0 mb.0 a b ma.2 mb.2 eq in
+    let first_is_eff : is_effective_result first first =
+        ( λ j w ew. (j, grind (default_tactic, ew), ew)
+        , λ i a ea. (i, a, ea, refl, at_most_itself commit_order_total a)
+        , eff1.2
+        , eff1.3
+        ) in
+    effective_unique first first second first
+        ((λ i a ea. (i, grind (default_tactic, ea), ea)), (λ i a ea. (i, grind (default_tactic, ea), ea)))
+        ku_first eff2 first_is_eff
+
+pub compaction_tree_invariant-returns-clause-equal {𝓁} : compaction_tree_invariant-returns-clause-equal-goal {𝓁}
+compaction_tree_invariant-returns-clause-equal known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let all = a ++ b in
+    let ea = known.effective_annotations-ea.result in
+    let eb = known.effective_annotations-eb.result in
+    let tree_in = ea ++ eb in
+    let direct = known.effective_annotations-direct.result in
+    let tree = known.effective_annotations-tree.result in
+    let eff_a = known.effective_annotations-ea.ensures.exact in
+    let eff_b = known.effective_annotations-eb.ensures.exact in
+    let eff_direct : is_effective_result all direct =
+        grind (default_tactic, known.effective_annotations-direct.ensures.exact) in
+    let eff_tree_raw : is_effective_result tree_in tree =
+        grind (default_tactic, known.effective_annotations-tree.ensures.exact) in
+    let in_all_from_a : (x : Annotation) → in_list a x → in_list all x =
+        λ x mx. (mx.0, grind (default_tactic, mx.1), grind (default_tactic, mx.1, mx.2)) in
+    let in_all_from_b : (x : Annotation) → in_list b x → in_list all x =
+        λ x mx. (length a + mx.0, grind (default_tactic, mx.1), grind (default_tactic, mx.1, mx.2)) in
+    let tree_is_eff_all : is_effective_result all tree =
+        ( λ j w ew.
+            let mt = eff_tree_raw.0 j w ew in
+            let sp : (mt.0 < length ea) ⊎ (length ea ≤ mt.0) = omega in
+            elim sp [
+                inl lt ↦ in_all_from_a w (eff_a.0 mt.0 w (grind (default_tactic, lt, mt.2)))
+              | inr ge ↦ in_all_from_b w (eff_b.0 (mt.0 - length ea) w (grind (default_tactic, ge, mt.2)))
+            ]
+        , λ i x ex.
+            let sp : (i < length a) ⊎ (length a ≤ i) = omega in
+            elim sp [
+                inl lt ↦
+                    let wa = eff_a.1 i x (grind (default_tactic, lt, ex)) in
+                    let in_tin : get_elem? tree_in wa.0 ≡ Some wa.1 =
+                        grind (default_tactic, wa.2) in
+                    let wt = eff_tree_raw.1 wa.0 wa.1 in_tin in
+                    ( wt.0
+                    , wt.1
+                    , wt.2
+                    , wt.3 ∙ wa.3
+                    , at_most_trans commit_order_total x wa.1 wt.1 wa.4 wt.4
+                    )
+              | inr ge ↦
+                    let wb = eff_b.1 (i - length a) x (grind (default_tactic, ge, ex)) in
+                    let in_tin : get_elem? tree_in (length ea + wb.0) ≡ Some wb.1 =
+                        grind (default_tactic, wb.2) in
+                    let wt = eff_tree_raw.1 (length ea + wb.0) wb.1 in_tin in
+                    ( wt.0
+                    , wt.1
+                    , wt.2
+                    , wt.3 ∙ wb.3
+                    , at_most_trans commit_order_total x wb.1 wt.1 wb.4 wt.4
+                    )
+            ]
+        , eff_tree_raw.2
+        , eff_tree_raw.3
+        ) in
+    effective_unique all all tree direct
+        ((λ i x ex. (i, grind (default_tactic, ex), ex)), (λ i x ex. (i, grind (default_tactic, ex), ex)))
+        known.requires.unique tree_is_eff_all eff_direct
+
+-- Shared 2-element winner proof for `later_commit_beats_newer_clock` & `positioned_beats_legacy`.
+pub two_same_id_winner :
+    (a b : Annotation) (out : List Annotation) →
+    identity_spec a ≡ identity_spec b →
+    commit_order_cmp a b ≡ Less →
+    (is_effective_result [ a, b ] out ⊎ is_effective_result [ b, a ] out) →
+    out ≡ [ b ]
+two_same_id_winner a b out same_id a_lt_b eff_either =
+    let ku_ab : keys_unique [ a, b ] =
+        λ i j x y ex ey eq.
+            let ilt : i < 2 = grind (default_tactic, ex) in
+            let jlt : j < 2 = grind (default_tactic, ey) in
+            let is : (i ≡ 0) ⊎ (i ≡ 1) = omega ilt in
+            let js : (j ≡ 0) ⊎ (j ≡ 1) = omega jlt in
+            elim is [
+                inl i0 ↦ elim js [
+                    inl j0 ↦ grind only (i0, j0, ex, ey)
+                  | inr j1 ↦ absurd (grind only (i0, j1, ex, ey, eq, a_lt_b))
+                ]
+              | inr i1 ↦ elim js [
+                    inl j0 ↦
+                        let b_gt_a : commit_order_cmp b a ≡ Greater = cmp_flip a b a_lt_b in
+                        absurd (grind only (i1, j0, ex, ey, eq, b_gt_a))
+                  | inr j1 ↦ grind only (i1, j1, ex, ey)
+                ]
+            ] in
+    let b_le_b = at_most_itself commit_order_total b in
+    let a_le_b : IsAtMost commit_order_cmp a b = λ g. absurd (grind only (a_lt_b, g)) in
+    let single_eff_ab : is_effective_result [ a, b ] [ b ] =
+        ( λ j w ew.
+            let jlt : j < 1 = grind (default_tactic, ew) in
+            let j0 : j ≡ 0 = omega jlt in
+            (1, omega, grind only (j0, ew))
+        , λ i x ex.
+            let ilt : i < 2 = grind (default_tactic, ex) in
+            let is : (i ≡ 0) ⊎ (i ≡ 1) = omega ilt in
+            elim is [
+                inl i0 ↦
+                    let xa : x ≡ a = grind only (i0, ex) in
+                    (0, b, refl, sym same_id ∙ ap identity_spec (sym xa), rw xa a_le_b)
+              | inr i1 ↦
+                    let xb : x ≡ b = grind only (i1, ex) in
+                    (0, b, refl, ap identity_spec (sym xb), rw xb b_le_b)
+            ]
+        , λ j1 j2 _ _ e1 e2 _.
+            let l1 : j1 < 1 = grind (default_tactic, e1) in
+            let l2 : j2 < 1 = grind (default_tactic, e2) in
+            omega (l1, l2)
+        , λ i j _ _ lt ei ej.
+            let li : i < 1 = grind (default_tactic, ei) in
+            let lj : j < 1 = grind (default_tactic, ej) in
+            absurd (omega (lt, li, lj))
+        ) in
+    elim eff_either [
+        inl eff_ab ↦
+            effective_unique [ a, b ] [ a, b ] out [ b ]
+                ((λ i x ex. (i, grind (default_tactic, ex), ex)), (λ i x ex. (i, grind (default_tactic, ex), ex)))
+                ku_ab eff_ab single_eff_ab
+      | inr eff_ba ↦
+            let ss : same_set [ a, b ] [ b, a ] =
+                ( λ i x ex.
+                    let ilt : i < 2 = grind (default_tactic, ex) in
+                    let is : (i ≡ 0) ⊎ (i ≡ 1) = omega ilt in
+                    elim is [ inl i0 ↦ (1, omega, grind only (i0, ex)) | inr i1 ↦ (0, omega, grind only (i1, ex)) ]
+                , λ j y ey.
+                    let jlt : j < 2 = grind (default_tactic, ey) in
+                    let js : (j ≡ 0) ⊎ (j ≡ 1) = omega jlt in
+                    elim js [ inl j0 ↦ (1, omega, grind only (j0, ey)) | inr j1 ↦ (0, omega, grind only (j1, ey)) ]
+                ) in
+            sym (effective_unique [ a, b ] [ b, a ] [ b ] out ss ku_ab single_eff_ab eff_ba)
+    ]
+
+pub later_commit_beats_newer_clock-returns-clause-b_wins_both {𝓁} :
+    later_commit_beats_newer_clock-returns-clause-b_wins_both-goal {𝓁}
+later_commit_beats_newer_clock-returns-clause-b_wins_both known =
+    let a = known.args.a in
+    let b = known.args.b in
+    let a_lt_b : commit_order_cmp a b ≡ Less = grind only known.requires.later_gen.1 in
+    let ab_eq : known.deref.result.now ≡ [ a, b ] =
+        grind only (known.new-ab.ensures.value, known.clone.ensures.value, known.push.ensures.value,
+            known.clone-2.ensures.value, known.push-2.ensures.value, known.deref.ensures.value, append-nil) in
+    let ba_eq : known.deref-2.result.now ≡ [ b, a ] =
+        grind only (known.new-ba.ensures.value, known.push-3.ensures.value,
+            known.push-4.ensures.value, known.deref-2.ensures.value, append-nil) in
+    let eff_ab : is_effective_result [ a, b ] known.effective_annotations.result =
+        eff_rw known.deref.result.now [ a, b ] known.effective_annotations.result ab_eq known.effective_annotations.ensures.exact in
+    let eff_ba : is_effective_result [ b, a ] known.effective_annotations-2.result =
+        eff_rw known.deref-2.result.now [ b, a ] known.effective_annotations-2.result ba_eq known.effective_annotations-2.ensures.exact in
+    ( two_same_id_winner a b known.effective_annotations.result known.requires.same_id a_lt_b (inl eff_ab)
+    , two_same_id_winner a b known.effective_annotations-2.result known.requires.same_id a_lt_b (inr eff_ba)
+    )
+
+pub positioned_beats_legacy-returns-clause-pos_wins_both {𝓁} :
+    positioned_beats_legacy-returns-clause-pos_wins_both-goal {𝓁}
+positioned_beats_legacy-returns-clause-pos_wins_both known =
+    let leg = known.args.legacy in
+    let pos_a = known.args.positioned in
+    let lt : commit_order_cmp leg pos_a ≡ Less =
+        grind only (known.requires.legacy_vs_pos.0, known.requires.legacy_vs_pos.1) in
+    let ab_eq : known.deref.result.now ≡ [ leg, pos_a ] =
+        grind only (known.new-ab.ensures.value, known.clone.ensures.value, known.push.ensures.value,
+            known.clone-2.ensures.value, known.push-2.ensures.value, known.deref.ensures.value, append-nil) in
+    let ba_eq : known.deref-2.result.now ≡ [ pos_a, leg ] =
+        grind only (known.new-ba.ensures.value, known.push-3.ensures.value,
+            known.push-4.ensures.value, known.deref-2.ensures.value, append-nil) in
+    let eff_ab : is_effective_result [ leg, pos_a ] known.effective_annotations.result =
+        eff_rw known.deref.result.now [ leg, pos_a ] known.effective_annotations.result ab_eq known.effective_annotations.ensures.exact in
+    let eff_ba : is_effective_result [ pos_a, leg ] known.effective_annotations-2.result =
+        eff_rw known.deref-2.result.now [ pos_a, leg ] known.effective_annotations-2.result ba_eq known.effective_annotations-2.ensures.exact in
+    ( two_same_id_winner leg pos_a known.effective_annotations.result known.requires.same_id lt (inl eff_ab)
+    , two_same_id_winner leg pos_a known.effective_annotations-2.result known.requires.same_id lt (inr eff_ba)
+    )
+
+pub different_sources_both_survive-returns-clause-both_present {𝓁} :
+    different_sources_both_survive-returns-clause-both_present-goal {𝓁}
+different_sources_both_survive-returns-clause-both_present known =
+    let a = known.args.a in
+    let b = known.args.b in
+    let out = known.effective_annotations.result in
+    let ab_eq : known.deref.result.now ≡ [ a, b ] =
+        grind only (known.new-ab.ensures.value, known.push.ensures.value,
+            known.push-2.ensures.value, known.deref.ensures.value, append-nil) in
+    let eff : is_effective_result [ a, b ] out =
+        eff_rw known.deref.result.now [ a, b ] out ab_eq known.effective_annotations.ensures.exact in
+    let diff_id : identity_spec a ≢ identity_spec b =
+        λ eq. known.requires.diff_source (ap (λ x. x.4) eq) in
+    let wa = eff.1 0 a refl in
+    let wb = eff.1 1 b refl in
+    let wa_is_a : wa.1 ≡ a =
+        let ma = eff.0 wa.0 wa.1 wa.2 in
+        let ms : (ma.0 ≡ 0) ⊎ (ma.0 ≡ 1) = omega ma.1 in
+        elim ms [
+            inl m0 ↦ grind only (m0, ma.2)
+          | inr m1 ↦
+                let eq_b : wa.1 ≡ b = grind only (m1, ma.2) in
+                absurd (diff_id (sym wa.3 ∙ ap identity_spec eq_b))
+        ] in
+    let wb_is_b : wb.1 ≡ b =
+        let mb = eff.0 wb.0 wb.1 wb.2 in
+        let ms : (mb.0 ≡ 0) ⊎ (mb.0 ≡ 1) = omega mb.1 in
+        elim ms [
+            inl m0 ↦
+                let eq_a : wb.1 ≡ a = grind only (m0, mb.2) in
+                absurd (diff_id (ap identity_spec (sym eq_a) ∙ wb.3))
+          | inr m1 ↦ grind only (m1, mb.2)
+        ] in
+    let ja_ne_jb : wa.0 ≢ wb.0 =
+        λ eq.
+            let w_same : wa.1 ≡ wb.1 = grind only (eq, wa.2, wb.2) in
+            diff_id (sym (ap identity_spec wa_is_a) ∙ ap identity_spec w_same ∙ ap identity_spec wb_is_b) in
+    let len_ge2 : 2 ≤ length out =
+        let la : wa.0 < length out = grind (default_tactic, wa.2) in
+        let lb : wb.0 < length out = grind (default_tactic, wb.2) in
+        omega (la, lb, ja_ne_jb) in
+    let len_le2 : length out ≤ 2 =
+        let sp : (length out ≤ 2) ⊎ (2 < length out) = omega in
+        elim sp [
+            inl le ↦ le
+          | inr gt ↦
+                let p0 = pick_at 0 (omega gt) (get_elem? out 0) refl in
+                let p1 = pick_at 1 (omega gt) (get_elem? out 1) refl in
+                let p2 = pick_at 2 (omega gt) (get_elem? out 2) refl in
+                let c0 = which_ab 0 p0.0 p0.1 in
+                let c1 = which_ab 1 p1.0 p1.1 in
+                let c2 = which_ab 2 p2.0 p2.1 in
+                absurd (
+                    elim c0 [
+                        inl e0 ↦ elim c1 [
+                            inl e1 ↦ omega (eff.2 0 1 p0.0 p1.0 p0.1 p1.1 (ap identity_spec (e0 ∙ sym e1)))
+                          | inr e1 ↦ elim c2 [
+                                inl e2 ↦ omega (eff.2 0 2 p0.0 p2.0 p0.1 p2.1 (ap identity_spec (e0 ∙ sym e2)))
+                              | inr e2 ↦ omega (eff.2 1 2 p1.0 p2.0 p1.1 p2.1 (ap identity_spec (e1 ∙ sym e2)))
+                            ]
+                        ]
+                      | inr e0 ↦ elim c1 [
+                            inr e1 ↦ omega (eff.2 0 1 p0.0 p1.0 p0.1 p1.1 (ap identity_spec (e0 ∙ sym e1)))
+                          | inl e1 ↦ elim c2 [
+                                inr e2 ↦ omega (eff.2 0 2 p0.0 p2.0 p0.1 p2.1 (ap identity_spec (e0 ∙ sym e2)))
+                              | inl e2 ↦ omega (eff.2 1 2 p1.0 p2.0 p1.1 p2.1 (ap identity_spec (e1 ∙ sym e2)))
+                            ]
+                        ]
+                    ]
+                )
+        ] in
+    ( omega (len_ge2, len_le2)
+    , (wa.0, grind (default_tactic, wa.2), rw (sym wa_is_a) wa.2)
+    , (wb.0, grind (default_tactic, wb.2), rw (sym wb_is_b) wb.2)
+    )
+  where
+    pick_at : (j : ℕ) → j < length known.effective_annotations.result →
+        (opt : Option Annotation) → get_elem? known.effective_annotations.result j ≡ opt →
+        (w : Annotation) × (get_elem? known.effective_annotations.result j ≡ Some w)
+    pick_at _ lt None eq = absurd (grind (default_tactic, lt, eq))
+    pick_at _ _ (Some w) eq = (w, eq)
+
+    which_ab : (j : ℕ) (w : Annotation) →
+        get_elem? known.effective_annotations.result j ≡ Some w →
+        (w ≡ known.args.a) ⊎ (w ≡ known.args.b)
+    which_ab j w ew =
+        let ab_eq : known.deref.result.now ≡ [ known.args.a, known.args.b ] =
+            grind only (known.new-ab.ensures.value, known.push.ensures.value,
+                known.push-2.ensures.value, known.deref.ensures.value, append-nil) in
+        let eff : is_effective_result [ known.args.a, known.args.b ] known.effective_annotations.result =
+            eff_rw known.deref.result.now [ known.args.a, known.args.b ] known.effective_annotations.result ab_eq known.effective_annotations.ensures.exact in
+        let m = eff.0 j w ew in
+        let sp : (m.0 ≡ 0) ⊎ (m.0 ≡ 1) = omega m.1 in
+        elim sp [ inl m0 ↦ inl (grind only (m0, m.2)) | inr m1 ↦ inr (grind only (m1, m.2)) ]
