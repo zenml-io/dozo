@@ -1,0 +1,61 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, bit_or, eqb, false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌++◌,
+    ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.step_pattern.crate.needs use assign_nodes-loop-x-preserved-goal
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, has_some
+from Rattle.std.specs.Lemmas.Lookups use with_maps
+from native.Bits use bit_and-le_right, bit_and-two-pow, digit_laws, test_bit, two-pow-pos
+from native.List use elements, lengths
+from std.List use append-nil, append_assoc
+
+-- Brian Kernighan bit clear strictly decreases any non-zero integer.
+pub clear_lowest_lt : (n : ℕ) → 0 < n → bit_and n (n - 1) < n
+clear_lowest_lt n h = omega (bit_and-le_right n (n - 1))
+
+pub ruleset default_tactic = (
+    auto,
+    with_elements,
+    with_lists,
+    with_powers,
+    with_maps,
+    elements,
+    lengths,
+    at_back,
+    at_bound,
+    at_front,
+    at_set,
+    at_set_other,
+    at_set_same,
+    has_some,
+    digit_laws,
+    bit_and-two-pow,
+    two-pow-pos,
+    append-nil,
+    append_assoc,
+    clear_lowest_lt
+)
+
+pub assign_nodes-loop-x-preserved {𝓁} : assign_nodes-loop-x-preserved-goal {𝓁}
+assign_nodes-loop-x-preserved known =
+    ( grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , λ node info at_node.
+        let split : (node < known.loop-x.next_base) ⊎ (known.loop-x.next_base ≤ node) = omega in
+        elim split [
+            inl lt ↦
+                let kept = known.push_el_nodes.ensures.old_kept node in
+                let prev = known.loop-x.invariant.5 node info in
+                grind (default_tactic, kept, prev)
+          | inr ge ↦
+                let entry = known.push_el_nodes.ensures.new_entries (node - known.loop-x.next_base) in
+                grind (default_tactic, entry)
+        ]
+    )

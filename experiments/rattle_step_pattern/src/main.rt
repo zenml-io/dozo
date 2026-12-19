@@ -1,0 +1,1182 @@
+//! Kura's `step_pattern` bitset NFA matcher (`kura-engine/src/step_pattern.rs`), lifted to prove in Rattle.
+//! Step 3: `compile`, `bit`, `set_bit`, `key`, `same`, `consumable`, `close`, `simulate`, and
+//! `is_match` in plain Rattle (`#[total]`), proving compiled-NFA invariants, bitset bounds,
+//! `trailing_zeros` / `bits &= bits - 1` termination, and non-underflow.
+//! `backtrack`, `match_rows`, `brute_rec`, and the self-check sit in `mod harness` (`#![dialect(Rust)]`).
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+
+use std::collections::HashMap;
+
+#[derive(Debug, Drop)]
+pub enum KuraError {
+    InvalidInput(String),
+}
+pub type Result<T> = std::result::Result<T, KuraError>;
+
+/// Stand-in for `SpanPredicate`: matches a `StepRow` whose `mask` has bit `self.0` set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Drop)]
+pub struct Pred(pub u32);
+
+pub const MAX_STEP_PATTERN_ELEMENTS: usize = 32;
+pub const MAX_STEP_PATTERN_ABSENT: usize = 16;
+pub const MAX_STEP_PATTERN_NODES: usize = 512;
+
+#[derive(Clone, Debug, Default, Drop)]
+pub struct StepPattern {
+    pub sequence: Vec<StepElement>,
+    pub anchor_start: bool,
+    pub anchor_end: bool,
+    pub absent: Vec<AbsentRule>,
+}
+
+#[derive(Clone, Debug, Default, Drop)]
+pub struct StepElement {
+    pub step: Option<Pred>,
+    pub gap: Option<GapSpec>,
+    pub min: Option<u32>,
+    pub max: Option<u32>,
+    pub or_more: bool,
+    pub same_tool_as_prev: bool,
+    pub same_input_as_prev: bool,
+    pub repeat_same_tool: bool,
+    pub repeat_same_input: bool,
+}
+
+#[derive(Clone, Debug, Default, Drop)]
+pub struct GapSpec {
+    pub min_steps: u32,
+    pub max_steps: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Drop)]
+pub struct AbsentRule {
+    pub step: Pred,
+    pub after: Option<usize>,
+    pub before: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub enum BackRef {
+    None,
+    Adjacent,
+    AcrossGap(usize),
+}
+
+#[derive(Clone, Debug, Drop)]
+pub struct El {
+    pub pred_bit: Option<u32>,
+    pub min: usize,
+    pub cap: usize,
+    pub unbounded: bool,
+    pub forbid: u64,
+    pub back_ref: BackRef,
+    pub ref_tool: bool,
+    pub ref_input: bool,
+    pub rep_tool: bool,
+    pub rep_input: bool,
+    pub base: usize,
+    pub user: Option<usize>,
+}
+
+#[derive(Clone, Debug, Drop)]
+pub struct GapRef {
+    pub gap_boundary: usize,
+    pub gap_min: usize,
+    pub gap_max: Option<usize>,
+    pub gap_forbid: u64,
+    pub ref_tool: bool,
+    pub ref_input: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Drop)]
+pub struct StepRow {
+    pub mask: u64,
+    pub tool: u32,
+    pub io: u64,
+}
+
+#[derive(Debug, Drop)]
+pub struct CompiledStepPattern {
+    pub els: Vec<El>,
+    pub gap_refs: Vec<GapRef>,
+    pub node_info: Vec<(usize, usize)>,
+    pub final_node: usize,
+    pub words: usize,
+    pub sticky_accept: bool,
+}
+
+#[total]
+fn invalid_err(why: &str) -> KuraError {
+    let mut msg = String::from("step_pattern: ");
+    msg.push_str(why);
+    KuraError::InvalidInput(msg)
+}
+
+#[total]
+fn implicit_gap() -> El
+    ensures { specs.pre_el_valid result }
+{
+    El {
+        pred_bit: None,
+        min: 0,
+        cap: 1,
+        unbounded: true,
+        forbid: 0,
+        back_ref: BackRef::None,
+        ref_tool: false,
+        ref_input: false,
+        rep_tool: false,
+        rep_input: false,
+        base: 0,
+        user: None,
+    }
+}
+
+#[total]
+pub fn bit(set: &[u64], i: usize) -> bool
+    requires { i / 64 < length set.now }
+    ensures { result ≡ specs.bitset_has set.now i }
+{
+    ((set[i / 64] >> ((i % 64) as u32)) & 1) == 1
+}
+
+#[total]
+pub fn set_bit(set: &mut [u64], i: usize)
+    requires { i / 64 < length set.old }
+    ensures same_len { length set.new ≡ length set.old }
+    ensures has_i { specs.bitset_has set.new i ≡ true }
+    ensures other { (j : ℕ) → j ≢ i → specs.bitset_has set.new j ≡ specs.bitset_has set.old j }
+{
+    let word = i / 64;
+    let shift = (i % 64) as u32;
+    set[word] = set[word] | (1u64 << shift);
+}
+
+#[total]
+fn zero_words(v: &mut [u64])
+    ensures same_len { length v.new ≡ length v.old }
+    ensures all_zero { (i : ℕ) → specs.bitset_has v.new i ≡ false }
+{
+    let mut i = 0usize;
+    while i < v.len() {
+        v[i] = 0;
+        i += 1;
+    }
+}
+
+#[total]
+fn is_valid_backref_target(seq: &[StepElement], j: usize) -> bool
+    requires { j < length seq.now }
+{
+    let e = &seq[j];
+    let has_step = match e.step {
+        Some(_) => true,
+        None => false,
+    };
+    let min_val = match e.min {
+        Some(m) => m,
+        None => 1,
+    };
+    has_step && min_val >= 1
+}
+
+#[total]
+fn validate_absent(rules: &[AbsentRule], n: usize) -> Result<()>
+    ensures {
+        elim result [
+            Ok _ ↦
+                specs.all_absent_bits_valid rules.now
+                × ((r : ℕ) → (rule : types.AbsentRule) → get_elem? rules.now r ≡ Some rule →
+                    (elim rule.after [ Some a ↦ a < n | None ↦ ⊤ ])
+                    × (elim rule.before [ Some b ↦ b < n | None ↦ ⊤ ]))
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut r = 0usize;
+    while r < rules.len() {
+        let rule = &rules[r];
+        if rule.step.0 >= 64 {
+            return Err(invalid_err("absent predicate bit out of range"));
+        }
+        if let Some(a) = rule.after {
+            if a >= n {
+                return Err(invalid_err("absent after out of range"));
+            }
+        }
+        if let Some(b) = rule.before {
+            if b >= n {
+                return Err(invalid_err("absent before out of range"));
+            }
+        }
+        if let (Some(a), Some(b)) = (rule.after, rule.before) {
+            if a >= b {
+                return Err(invalid_err("absent after must be < before"));
+            }
+        }
+        r += 1;
+    }
+    Ok(())
+}
+
+#[total]
+fn collect_elements(p: &StepPattern) -> Result<(Vec<El>, usize)>
+    requires { (1 ≤ length p.now.sequence) × (length p.now.sequence ≤ 32) }
+    ensures {
+        elim result [
+            Ok pair ↦ specs.all_pre_els_valid pair.0 × (pair.1 ≤ 1)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let n = p.sequence.len();
+    let mut els: Vec<El> = Vec::new();
+    if !p.anchor_start {
+        els.push(implicit_gap());
+    }
+    let lead = els.len();
+    let mut i = 0usize;
+    while i < n {
+        let e = &p.sequence[i];
+        let mut el = implicit_gap();
+        el.user = Some(i);
+        match (&e.step, &e.gap) {
+            (Some(_), Some(_)) | (None, None) => {
+                return Err(invalid_err("element must set exactly one of step or gap"));
+            }
+            (None, Some(g)) => {
+                if e.min.is_some()
+                    || e.max.is_some()
+                    || e.or_more
+                    || e.same_tool_as_prev
+                    || e.same_input_as_prev
+                    || e.repeat_same_tool
+                    || e.repeat_same_input
+                {
+                    return Err(invalid_err("gap only takes min_steps / max_steps"));
+                }
+                if i > 0 && p.sequence[i - 1].gap.is_some() {
+                    return Err(invalid_err("merge consecutive gaps into one"));
+                }
+                el.min = g.min_steps as usize;
+                match g.max_steps {
+                    Some(mx) => {
+                        let mx_u = mx as usize;
+                        if mx_u < el.min {
+                            return Err(invalid_err("gap max_steps < min_steps"));
+                        }
+                        el.cap = mx_u;
+                        el.unbounded = false;
+                    }
+                    None => {
+                        el.cap = if el.min > 1 { el.min } else { 1 };
+                    }
+                }
+            }
+            (Some(pred), None) => {
+                if pred.0 >= 64 {
+                    return Err(invalid_err("step predicate bit out of range"));
+                }
+                el.pred_bit = Some(pred.0);
+                let min_u = match e.min {
+                    Some(m) => m as usize,
+                    None => 1,
+                };
+                el.min = min_u;
+                el.unbounded = e.or_more;
+                if e.or_more {
+                    if e.max.is_some() {
+                        return Err(invalid_err("set either max or or_more"));
+                    }
+                    el.cap = if el.min > 1 { el.min } else { 1 };
+                } else {
+                    el.cap = match e.max {
+                        Some(m) => m as usize,
+                        None => if el.min > 1 { el.min } else { 1 },
+                    };
+                    if el.cap == 0 || el.cap < el.min {
+                        return Err(invalid_err("max must be >= 1 and >= min"));
+                    }
+                }
+                el.rep_tool = e.repeat_same_tool;
+                el.rep_input = e.repeat_same_input;
+                el.ref_tool = e.same_tool_as_prev;
+                el.ref_input = e.same_input_as_prev;
+                if el.ref_tool || el.ref_input {
+                    let adj = i >= 1 && is_valid_backref_target(&p.sequence, i - 1);
+                    let via_gap = i >= 2
+                        && p.sequence[i - 1].gap.is_some()
+                        && is_valid_backref_target(&p.sequence, i - 2);
+                    if adj {
+                        el.back_ref = BackRef::Adjacent;
+                    } else if via_gap {
+                        el.back_ref = BackRef::AcrossGap(usize::MAX);
+                    } else {
+                        return Err(invalid_err("same_*_as_prev needs preceding step with min >= 1"));
+                    }
+                }
+            }
+        }
+        els.push(el);
+        i += 1;
+    }
+    if !p.anchor_end {
+        els.push(implicit_gap());
+    }
+    Ok((els, lead))
+}
+
+#[total]
+fn apply_one_absent(els: &mut Vec<El>, rule: &AbsentRule, lead: usize)
+    requires valid { specs.all_pre_els_valid els.old }
+    requires bit_ok { rule.now.step.field-0 < 64 }
+    requires lead_ok { lead ≤ 1 }
+    requires after_ok { elim rule.now.after [ Some a ↦ a < 32 | None ↦ ⊤ ] }
+    requires before_ok { elim rule.now.before [ Some b ↦ b < 32 | None ↦ ⊤ ] }
+    ensures valid { specs.all_pre_els_valid els.new }
+{
+    let bit_idx = rule.step.0;
+    let mut x = 0usize;
+    while x < els.len() {
+        let after_ok = match rule.after {
+            Some(a) => x > a + lead,
+            None => true,
+        };
+        let before_ok = match rule.before {
+            Some(b) => x < b + lead,
+            None => true,
+        };
+        if after_ok && before_ok {
+            els[x].forbid = els[x].forbid | (1u64 << bit_idx);
+        }
+        x += 1;
+    }
+}
+
+#[total]
+fn apply_absent_rules(els: &mut Vec<El>, rules: &[AbsentRule], lead: usize)
+    requires valid { specs.all_pre_els_valid els.old }
+    requires rules_ok { specs.all_absent_bits_valid rules.now }
+    requires lead_ok { lead ≤ 1 }
+    requires bounds_ok {
+        (r : ℕ) → (rule : types.AbsentRule) → get_elem? rules.now r ≡ Some rule →
+        (elim rule.after [ Some a ↦ a < 32 | None ↦ ⊤ ])
+        × (elim rule.before [ Some b ↦ b < 32 | None ↦ ⊤ ])
+    }
+    ensures valid { specs.all_pre_els_valid els.new }
+{
+    let mut ri = 0usize;
+    while ri < rules.len() {
+        apply_one_absent(els, &rules[ri], lead);
+        ri += 1;
+    }
+}
+
+#[total]
+fn push_el_nodes(node_info: &mut Vec<(usize, usize)>, x: usize, cap: usize)
+    requires { cap ≤ 512 }
+    ensures len_is { length node_info.new ≡ length node_info.old + cap + 1 }
+    ensures old_kept {
+        (j : ℕ) → j < length node_info.old →
+        get_elem? node_info.new j ≡ get_elem? node_info.old j
+    }
+    ensures new_entries {
+        (k : ℕ) → k ≤ cap →
+        get_elem? node_info.new (length node_info.old + k) ≡ Some (x, k)
+    }
+{
+    let mut k = 0usize;
+    while k <= cap {
+        node_info.push((x, k));
+        k += 1;
+    }
+}
+
+#[total]
+fn assign_nodes(els: &mut Vec<El>) -> Result<(Vec<(usize, usize)>, usize)>
+    requires { specs.all_pre_els_valid els.old }
+    ensures {
+        elim result [
+            Ok pair ↦ specs.layout_valid els.new pair.0 pair.1
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut next_base = 0usize;
+    let mut node_info: Vec<(usize, usize)> = Vec::new();
+    let mut x = 0usize;
+    while x < els.len() {
+        let cap = els[x].cap;
+        if cap > MAX_STEP_PATTERN_NODES || next_base + cap + 1 > MAX_STEP_PATTERN_NODES {
+            return Err(invalid_err("pattern expands to more than MAX_STEP_PATTERN_NODES states"));
+        }
+        els[x].base = next_base;
+        push_el_nodes(&mut node_info, x, cap);
+        next_base = next_base + cap + 1;
+        x += 1;
+    }
+    let final_node = next_base;
+    node_info.push((els.len(), 0));
+    Ok((node_info, final_node))
+}
+
+#[total]
+fn collect_gap_refs(
+    els: &mut Vec<El>,
+    node_info: &[(usize, usize)],
+    final_node: usize,
+) -> Result<Vec<GapRef>>
+    requires { specs.layout_valid els.old node_info.now final_node }
+    ensures {
+        elim result [
+            Ok gap_refs ↦
+                specs.layout_valid els.new node_info.now final_node
+                × ((x : ℕ) → (el : types.El) → get_elem? els.new x ≡ Some el →
+                    elim el.back_ref [
+                        types.BackRef.None ↦ ⊤
+                      | types.BackRef.Adjacent ↦ ⊤
+                      | types.BackRef.AcrossGap r ↦ r < length gap_refs
+                    ])
+                × ((r : ℕ) → (gr : types.GapRef) → get_elem? gap_refs r ≡ Some gr →
+                    gr.gap_boundary ≤ final_node)
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let mut gap_refs: Vec<GapRef> = Vec::new();
+    let mut gx = 0usize;
+    while gx < els.len() {
+        if let BackRef::AcrossGap(_) = els[gx].back_ref {
+            if gx == 0 {
+                return Err(invalid_err("internal: across-gap backref at index 0"));
+            }
+            let gr = GapRef {
+                gap_boundary: els[gx - 1].base,
+                gap_min: els[gx - 1].min,
+                gap_max: if !els[gx - 1].unbounded { Some(els[gx - 1].cap) } else { None },
+                gap_forbid: els[gx - 1].forbid,
+                ref_tool: els[gx].ref_tool,
+                ref_input: els[gx].ref_input,
+            };
+            els[gx].back_ref = BackRef::AcrossGap(gap_refs.len());
+            gap_refs.push(gr);
+        }
+        gx += 1;
+    }
+    Ok(gap_refs)
+}
+
+impl CompiledStepPattern {
+    #[total]
+    pub fn compile(p: &StepPattern) -> Result<Self>
+        ensures {
+            elim result [
+                Ok c ↦ specs.valid_compiled c
+              | Err _ ↦ ⊤
+            ]
+        }
+    {
+        let n = p.sequence.len();
+        if n == 0 {
+            return Err(invalid_err("sequence must contain at least one element"));
+        }
+        if n > MAX_STEP_PATTERN_ELEMENTS {
+            return Err(invalid_err("sequence too long"));
+        }
+        if p.absent.len() > MAX_STEP_PATTERN_ABSENT {
+            return Err(invalid_err("too many absent rules"));
+        }
+        validate_absent(&p.absent, n)?;
+        let (mut els, lead) = collect_elements(p)?;
+        apply_absent_rules(&mut els, &p.absent, lead);
+        let (node_info, final_node) = assign_nodes(&mut els)?;
+        let gap_refs = collect_gap_refs(&mut els, &node_info, final_node)?;
+        let sticky_accept = !p.anchor_end && !els.is_empty() && els[els.len() - 1].forbid == 0;
+        Ok(Self {
+            els,
+            gap_refs,
+            node_info,
+            final_node,
+            words: (final_node + 64) / 64,
+            sticky_accept,
+        })
+    }
+
+    #[total]
+    pub fn key(rows: &[StepRow], i: usize, tool: bool, input: bool) -> Option<(u32, u64)>
+        requires { i < length rows.now }
+        ensures {
+            elim (get_elem? rows.now i) [
+                Some r ↦ result ≡ specs.key_spec r tool input
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let r = &rows[i];
+        if (tool && r.tool == 0) || (input && r.io == 0) {
+            return None;
+        }
+        Some((if tool { r.tool } else { 0 }, if input { r.io } else { 0 }))
+    }
+
+    #[total]
+    pub fn same(rows: &[StepRow], i: usize, j: usize, tool: bool, input: bool) -> bool
+        requires { (i < length rows.now) × (j < length rows.now) }
+    {
+        let k = Self::key(rows, i, tool, input);
+        match (k, Self::key(rows, j, tool, input)) {
+            (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1,
+            _ => false,
+        }
+    }
+
+    #[total]
+    pub fn consumable(el: &El, row: &StepRow) -> bool
+        requires { elim el.now.pred_bit [ Some b ↦ b < 64 | None ↦ ⊤ ] }
+        ensures { result ≡ specs.consumable_spec el.now row.now }
+    {
+        let pred_ok = match el.pred_bit {
+            Some(b) => ((row.mask >> b) & 1) == 1,
+            None => true,
+        };
+        pred_ok && ((row.mask & el.forbid) == 0)
+    }
+
+    #[total]
+    fn el_is_done(set: &[u64], el: &El, final_node: usize) -> bool
+        requires { (final_node ≤ 512) × (length set.now ≡ (final_node + 64) / 64) }
+        requires { (el.now.min ≤ el.now.cap) × (el.now.base + el.now.cap < final_node) }
+    {
+        if el.min == 0 && bit(set, el.base) {
+            return true;
+        }
+        let mut k = if el.min > 1 { el.min } else { 1 };
+        while k <= el.cap {
+            if bit(set, el.base + k) {
+                return true;
+            }
+            k += 1;
+        }
+        false
+    }
+
+    #[total]
+    fn close(&self, set: &mut [u64])
+        requires valid { specs.valid_compiled self.now }
+        requires words { length set.old ≡ self.now.words }
+        requires bounded { specs.bits_bounded set.old self.now.final_node }
+        ensures same_len { length set.new ≡ length set.old }
+        ensures bounded { specs.bits_bounded set.new self.now.final_node }
+    {
+        let mut x = 0usize;
+        while x < self.els.len() {
+            if Self::el_is_done(set, &self.els[x], self.final_node) {
+                let next = if x + 1 < self.els.len() {
+                    self.els[x + 1].base
+                } else {
+                    self.final_node
+                };
+                set_bit(set, next);
+            }
+            x += 1;
+        }
+    }
+
+    #[total]
+    fn advance_node(
+        &self,
+        rows: &[StepRow],
+        i: usize,
+        node: usize,
+        latest: &[HashMap<(u32, u64), usize>],
+        last_forbidden: &[Option<usize>],
+    ) -> Option<usize>
+        requires valid { specs.valid_compiled self.now }
+        requires row_ok { i < length rows.now }
+        requires node_ok { node < self.now.final_node }
+        requires refs_len { (length latest.now ≡ length self.now.gap_refs) × (length last_forbidden.now ≡ length self.now.gap_refs) }
+        ensures {
+            elim result [
+                Some t ↦ t ≤ self.now.final_node
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let (x, k) = self.node_info[node];
+        let el = &self.els[x];
+        if !Self::consumable(el, &rows[i]) {
+            return None;
+        }
+        if k == 0 {
+            let ok = el.cap >= 1
+                && match el.back_ref {
+                    BackRef::None => true,
+                    BackRef::Adjacent => {
+                        i >= 1 && Self::same(rows, i, i - 1, el.ref_tool, el.ref_input)
+                    }
+                    BackRef::AcrossGap(r_idx) => {
+                        let gr = &self.gap_refs[r_idx];
+                        match Self::key(rows, i, gr.ref_tool, gr.ref_input) {
+                            Some(key) => match latest[r_idx].get(&key) {
+                                Some(&p) => {
+                                    let no_forbid = match last_forbidden[r_idx] {
+                                        Some(f) => p >= f,
+                                        None => true,
+                                    };
+                                    let within_max = match gr.gap_max {
+                                        Some(mx) => p < i && (i - 1 - p) <= mx,
+                                        None => true,
+                                    };
+                                    no_forbid && within_max
+                                }
+                                None => false,
+                            },
+                            None => false,
+                        }
+                    }
+                };
+            if ok { Some(el.base + 1) } else { None }
+        } else if (el.rep_tool || el.rep_input)
+            && !(i >= 1 && Self::same(rows, i, i - 1, el.rep_tool, el.rep_input))
+        {
+            None
+        } else if k < el.cap {
+            Some(node + 1)
+        } else if el.unbounded {
+            Some(node)
+        } else {
+            None
+        }
+    }
+
+    #[total]
+    fn step_word(
+        &self,
+        rows: &[StepRow],
+        i: usize,
+        wi: usize,
+        word: u64,
+        latest: &[HashMap<(u32, u64), usize>],
+        last_forbidden: &[Option<usize>],
+        next: &mut [u64],
+    ) -> bool
+        requires valid { specs.valid_compiled self.now }
+        requires row_ok { i < length rows.now }
+        requires wi_ok { wi < self.now.words }
+        requires refs_len { (length latest.now ≡ length self.now.gap_refs) × (length last_forbidden.now ≡ length self.now.gap_refs) }
+        requires next_len { length next.old ≡ self.now.words }
+        requires next_bounded { specs.bits_bounded next.old self.now.final_node }
+        ensures same_len { length next.new ≡ length next.old }
+        ensures next_bounded { specs.bits_bounded next.new self.now.final_node }
+    {
+        let mut any = false;
+        let mut bits = word;
+        while bits != 0 {
+            let tz = bits.trailing_zeros() as usize;
+            let node = wi * 64 + tz;
+            bits = bits & (bits - 1);
+            if node < self.final_node {
+                if let Some(t) = self.advance_node(rows, i, node, latest, last_forbidden) {
+                    set_bit(next, t);
+                    any = true;
+                }
+            }
+        }
+        any
+    }
+
+    #[total]
+    fn step_all_words(
+        &self,
+        rows: &[StepRow],
+        i: usize,
+        cur: &[u64],
+        latest: &[HashMap<(u32, u64), usize>],
+        last_forbidden: &[Option<usize>],
+        next: &mut [u64],
+    ) -> bool
+        requires valid { specs.valid_compiled self.now }
+        requires row_ok { i < length rows.now }
+        requires cur_len { length cur.now ≡ self.now.words }
+        requires refs_len { (length latest.now ≡ length self.now.gap_refs) × (length last_forbidden.now ≡ length self.now.gap_refs) }
+        requires next_len { length next.old ≡ self.now.words }
+        requires next_bounded { specs.bits_bounded next.old self.now.final_node }
+        ensures same_len { length next.new ≡ length next.old }
+        ensures next_bounded { specs.bits_bounded next.new self.now.final_node }
+    {
+        let mut any = false;
+        let mut wi = 0usize;
+        while wi < self.words {
+            if self.step_word(rows, i, wi, cur[wi], latest, last_forbidden, next) {
+                any = true;
+            }
+            wi += 1;
+        }
+        any
+    }
+
+    #[total]
+    fn update_latest(
+        &self,
+        rows: &[StepRow],
+        i: usize,
+        limit: usize,
+        feasible: &[Vec<bool>],
+        latest: &mut [HashMap<(u32, u64), usize>],
+    )
+        requires valid { specs.valid_compiled self.now }
+        requires row_ok { (i < limit) × (limit ≤ length rows.now) }
+        requires feas_len { (length feasible.now ≡ length self.now.gap_refs) × specs.all_feasible_len feasible.now limit }
+        requires latest_len { length latest.old ≡ length self.now.gap_refs }
+        ensures latest_len { length latest.new ≡ length latest.old }
+    {
+        let mut r = 0usize;
+        while r < self.gap_refs.len() {
+            let gr = &self.gap_refs[r];
+            if gr.gap_min < i {
+                let p = i - 1 - gr.gap_min;
+                if feasible[r][p] {
+                    if let Some(k) = Self::key(rows, p, gr.ref_tool, gr.ref_input) {
+                        latest[r].insert(k, p);
+                    }
+                }
+            }
+            r += 1;
+        }
+    }
+
+    #[total]
+    fn update_feasible(
+        &self,
+        row: &StepRow,
+        i: usize,
+        limit: usize,
+        next: &[u64],
+        feasible: &mut [Vec<bool>],
+        last_forbidden: &mut [Option<usize>],
+    )
+        requires valid { specs.valid_compiled self.now }
+        requires i_ok { i < limit }
+        requires next_len { length next.now ≡ self.now.words }
+        requires feas_len { (length feasible.old ≡ length self.now.gap_refs) × specs.all_feasible_len feasible.old limit }
+        requires forbid_len { length last_forbidden.old ≡ length self.now.gap_refs }
+        ensures feas_len { (length feasible.new ≡ length feasible.old) × specs.all_feasible_len feasible.new limit }
+        ensures forbid_len { length last_forbidden.new ≡ length last_forbidden.old }
+    {
+        let mut ur = 0usize;
+        while ur < self.gap_refs.len() {
+            let gr = &self.gap_refs[ur];
+            feasible[ur][i] = bit(next, gr.gap_boundary);
+            if (row.mask & gr.gap_forbid) != 0 {
+                last_forbidden[ur] = Some(i);
+            }
+            ur += 1;
+        }
+    }
+
+    #[total]
+    pub fn simulate(
+        &self,
+        rows: &[StepRow],
+        limit: usize,
+        record_hist: bool,
+        hist: &mut Vec<u64>,
+    ) -> Option<usize>
+        requires valid { specs.valid_compiled self.now }
+        requires limit_ok { limit ≤ length rows.now }
+        ensures {
+            elim result [
+                Some end ↦ end ≤ limit
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let w = self.words;
+        let mut cur = vec![0u64; w];
+        let mut next = vec![0u64; w];
+        set_bit(&mut cur, 0);
+        self.close(&mut cur);
+        if record_hist {
+            hist.extend_from_slice(&cur);
+        }
+        let num_refs = self.gap_refs.len();
+        let mut feasible: Vec<Vec<bool>> = Vec::with_capacity(num_refs);
+        let mut latest: Vec<HashMap<(u32, u64), usize>> = Vec::with_capacity(num_refs);
+        let mut last_forbidden: Vec<Option<usize>> = Vec::with_capacity(num_refs);
+        let mut init_r = 0usize;
+        while init_r < num_refs {
+            feasible.push(vec![false; limit]);
+            latest.push(HashMap::new());
+            last_forbidden.push(None);
+            init_r += 1;
+        }
+
+        let mut i = 0usize;
+        while i < limit {
+            if self.sticky_accept && bit(&cur, self.final_node) {
+                return Some(i);
+            }
+            self.update_latest(rows, i, limit, &feasible, &mut latest);
+            zero_words(&mut next);
+            let any = self.step_all_words(rows, i, &cur, &latest, &last_forbidden, &mut next);
+            if !any {
+                return None;
+            }
+            self.close(&mut next);
+            self.update_feasible(&rows[i], i, limit, &next, &mut feasible, &mut last_forbidden);
+            std::mem::swap(&mut cur, &mut next);
+            if record_hist {
+                hist.extend_from_slice(&cur);
+            }
+            i += 1;
+        }
+        if bit(&cur, self.final_node) {
+            Some(limit)
+        } else {
+            None
+        }
+    }
+
+    #[total]
+    pub fn is_match(&self, rows: &[StepRow]) -> bool
+        requires { specs.valid_compiled self.now }
+    {
+        let mut empty = Vec::new();
+        self.simulate(rows, rows.len(), false, &mut empty).is_some()
+    }
+}
+
+mod harness {
+    #![dialect(Rust)]
+
+    use super::{
+        AbsentRule, BackRef, CompiledStepPattern, GapSpec, Pred, StepElement, StepPattern, StepRow,
+    };
+
+    fn h_bit(set: &[u64], i: usize) -> bool {
+        ((set[i >> 6] >> (i & 63)) & 1) == 1
+    }
+
+    fn h_key(rows: &[StepRow], i: usize, tool: bool, input: bool) -> Option<(u32, u64)> {
+        let r = &rows[i];
+        if (tool && r.tool == 0) || (input && r.io == 0) {
+            return None;
+        }
+        Some((if tool { r.tool } else { 0 }, if input { r.io } else { 0 }))
+    }
+
+    fn h_same(rows: &[StepRow], i: usize, j: usize, tool: bool, input: bool) -> bool {
+        let k = h_key(rows, i, tool, input);
+        k.is_some() && k == h_key(rows, j, tool, input)
+    }
+
+    impl CompiledStepPattern {
+        pub fn match_rows(&self, rows: &[StepRow]) -> Option<Vec<(usize, usize)>>
+            requires { specs.valid_compiled self.now }
+        {
+            let mut empty = Vec::new();
+            let end = self.simulate(rows, rows.len(), false, &mut empty)?;
+            let mut hist = Vec::with_capacity((end + 1) * self.words);
+            self.simulate(rows, end, true, &mut hist)?;
+            Some(self.backtrack(rows, end, &hist))
+        }
+
+        fn backtrack(&self, rows: &[StepRow], end: usize, hist: &[u64]) -> Vec<(usize, usize)> {
+            let w = self.words;
+            let at = |t: usize, node: usize| h_bit(&hist[t * w..(t + 1) * w], node);
+            let mut out = Vec::new();
+            let (mut node, mut t) = (self.final_node, end);
+            loop {
+                let (x, k) = self.node_info[node];
+                if k == 0 {
+                    if x == 0 {
+                        break;
+                    }
+                    let prev = &self.els[x - 1];
+                    node = (prev.min.max(1)..=prev.cap)
+                        .map(|k| prev.base + k)
+                        .find(|&n| at(t, n))
+                        .unwrap_or(prev.base);
+                    continue;
+                }
+                let el = &self.els[x];
+                let i = t - 1;
+                if let Some(u) = el.user.filter(|_| el.pred_bit.is_some()) {
+                    out.push((u, i));
+                }
+                let rep_ok = !(el.rep_tool || el.rep_input)
+                    || (i >= 1 && h_same(rows, i, i - 1, el.rep_tool, el.rep_input));
+                if k > 1 || (el.unbounded && k == el.cap && rep_ok && at(i, node)) {
+                    if !(el.unbounded && k == el.cap && rep_ok && at(i, node)) {
+                        node -= 1;
+                    }
+                    t = i;
+                    continue;
+                }
+                if let BackRef::AcrossGap(r) = el.back_ref {
+                    let gr = &self.gap_refs[r];
+                    let key = h_key(rows, i, gr.ref_tool, gr.ref_input);
+                    let mut p = i - 1 - gr.gap_min;
+                    while !(at(p + 1, gr.gap_boundary) && h_key(rows, p, gr.ref_tool, gr.ref_input) == key) {
+                        p -= 1;
+                    }
+                    node = gr.gap_boundary;
+                    t = p + 1;
+                } else {
+                    node = el.base;
+                    t = i;
+                }
+            }
+            out.reverse();
+            out
+        }
+    }
+
+    fn same_row(a: &StepRow, b: &StepRow, tool: bool, input: bool) -> bool {
+        (!tool || (a.tool != 0 && a.tool == b.tool)) && (!input || (a.io != 0 && a.io == b.io))
+    }
+
+    fn forbidden(p: &StepPattern, el: isize, row: &StepRow) -> bool {
+        p.absent.iter().any(|r| {
+            r.after.is_none_or(|a| el > a as isize)
+                && r.before.is_none_or(|b| el < b as isize)
+                && (row.mask >> r.step.0 & 1 == 1)
+        })
+    }
+
+    fn brute_rec(
+        p: &StepPattern,
+        rows: &[StepRow],
+        el: usize,
+        pos: usize,
+        prev: Option<usize>,
+        fixed: Option<&[(usize, usize)]>,
+    ) -> bool {
+        let n = rows.len();
+        if el == p.sequence.len() {
+            return if p.anchor_end {
+                pos == n
+            } else {
+                (pos..n).all(|i| !forbidden(p, el as isize, &rows[i]))
+            };
+        }
+        let e = &p.sequence[el];
+        if let Some(g) = &e.gap {
+            let max = g.max_steps.map_or(n - pos, |m| (m as usize).min(n - pos));
+            for c in g.min_steps as usize..=max {
+                if (pos..pos + c).any(|i| forbidden(p, el as isize, &rows[i])) {
+                    break;
+                }
+                if brute_rec(p, rows, el + 1, pos + c, prev, fixed) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        let pred = e.step.unwrap();
+        let min = e.min.unwrap_or(1) as usize;
+        let max = if e.or_more { n } else { e.max.map_or(min.max(1), |m| m as usize) }.min(n - pos);
+        for c in 0..=max {
+            if c >= 1 {
+                let i = pos + c - 1;
+                let mut ok = (rows[i].mask >> pred.0 & 1 == 1) && !forbidden(p, el as isize, &rows[i]);
+                if c == 1 && (e.same_tool_as_prev || e.same_input_as_prev) {
+                    ok &= prev.is_some_and(|q| {
+                        same_row(&rows[q], &rows[i], e.same_tool_as_prev, e.same_input_as_prev)
+                    });
+                }
+                if c >= 2 && (e.repeat_same_tool || e.repeat_same_input) {
+                    ok &= same_row(&rows[i - 1], &rows[i], e.repeat_same_tool, e.repeat_same_input);
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if c < min {
+                continue;
+            }
+            if let Some(f) = fixed {
+                let want: Vec<usize> = f.iter().filter(|(x, _)| *x == el).map(|&(_, r)| r).collect();
+                let got: Vec<usize> = (pos..pos + c).collect();
+                if want != got {
+                    continue;
+                }
+            }
+            let next_prev = if c > 0 { Some(pos + c - 1) } else { prev };
+            if brute_rec(p, rows, el + 1, pos + c, next_prev, fixed) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn brute(p: &StepPattern, rows: &[StepRow], fixed: Option<&[(usize, usize)]>) -> bool {
+        let max_start = if p.anchor_start { 0 } else { rows.len() };
+        for s in 0..=max_start {
+            if (0..s).any(|i| forbidden(p, -1, &rows[i])) {
+                break;
+            }
+            if brute_rec(p, rows, 0, s, None, fixed) {
+                return true;
+            }
+        }
+        false
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn bound(&mut self, n: usize) -> usize {
+            (self.next() as usize) % n
+        }
+    }
+
+    fn step_el(bit: u32) -> StepElement {
+        StepElement { step: Some(Pred(bit)), ..Default::default() }
+    }
+
+    fn gap_el(min_steps: u32, max_steps: Option<u32>) -> StepElement {
+        StepElement { gap: Some(GapSpec { min_steps, max_steps }), ..Default::default() }
+    }
+
+    #[unconfined]
+    pub fn run_self_check() {
+        let mut rng = Rng(0x5eed_cafe_1234_5678);
+        let mut checked = 0usize;
+        let mut matched = 0usize;
+        let mut disagreements = 0usize;
+        let mut bad_witnesses = 0usize;
+
+        for _ in 0..400 {
+            let n_rows = rng.bound(9);
+            let mut rows = Vec::with_capacity(n_rows);
+            for _ in 0..n_rows {
+                rows.push(StepRow {
+                    mask: rng.next() & 0b1111,
+                    tool: (rng.bound(4)) as u32,
+                    io: (rng.bound(3)) as u64,
+                });
+            }
+            let n_els = 1 + rng.bound(4);
+            let mut seq: Vec<StepElement> = Vec::new();
+            for _ in 0..n_els {
+                let prev_is_gap = seq.last().is_some_and(|e| e.gap.is_some());
+                if !prev_is_gap && rng.bound(4) == 0 {
+                    let mn = rng.bound(3) as u32;
+                    let mx = match rng.bound(3) {
+                        0 => None,
+                        1 => Some(mn),
+                        _ => Some(mn + rng.bound(3) as u32),
+                    };
+                    seq.push(gap_el(mn, mx));
+                } else {
+                    let mut e = step_el(rng.bound(4) as u32);
+                    let mn = rng.bound(3) as u32;
+                    e.min = Some(mn);
+                    match rng.bound(3) {
+                        0 => e.or_more = true,
+                        1 => e.max = Some(mn.max(1)),
+                        _ => e.max = Some(mn.max(1) + rng.bound(2) as u32),
+                    }
+                    e.repeat_same_tool = rng.bound(4) == 0;
+                    e.repeat_same_input = rng.bound(5) == 0;
+                    let len = seq.len();
+                    let is_target = |j: usize| seq[j].step.is_some() && seq[j].min.unwrap_or(1) >= 1;
+                    let can_ref = (len >= 1 && is_target(len - 1))
+                        || (len >= 2 && seq[len - 1].gap.is_some() && is_target(len - 2));
+                    if can_ref && rng.bound(3) == 0 {
+                        e.same_tool_as_prev = rng.bound(2) == 0;
+                        e.same_input_as_prev = !e.same_tool_as_prev || rng.bound(2) == 0;
+                    }
+                    seq.push(e);
+                }
+            }
+            let mut absent = Vec::new();
+            if rng.bound(2) == 0 {
+                let a = if rng.bound(2) == 0 { Some(rng.bound(seq.len())) } else { None };
+                let b = if rng.bound(2) == 0 { Some(rng.bound(seq.len())) } else { None };
+                if a.zip(b).is_none_or(|(x, y)| x < y) {
+                    absent.push(AbsentRule { step: Pred(rng.bound(4) as u32), after: a, before: b });
+                }
+            }
+            let pat = StepPattern {
+                sequence: seq,
+                anchor_start: rng.bound(2) == 0,
+                anchor_end: rng.bound(2) == 0,
+                absent,
+            };
+            let c = CompiledStepPattern::compile(&pat).unwrap();
+            let m = c.is_match(&rows);
+            let b = brute(&pat, &rows, None);
+            checked += 1;
+            if m != b {
+                disagreements += 1;
+            }
+            let witness = c.match_rows(&rows);
+            if witness.is_some() != m {
+                disagreements += 1;
+            }
+            if let Some(w) = witness {
+                matched += 1;
+                if !brute(&pat, &rows, Some(&w)) {
+                    bad_witnesses += 1;
+                }
+            }
+        }
+        println!("differential: checked={checked} matched={matched} disagreements={disagreements} bad_witnesses={bad_witnesses}");
+
+        let pat_gap_ref = StepPattern {
+            sequence: vec![
+                step_el(0),
+                gap_el(1, Some(3)),
+                StepElement { step: Some(Pred(1)), same_tool_as_prev: true, ..Default::default() },
+            ],
+            absent: vec![AbsentRule { step: Pred(2), after: Some(0), before: Some(2) }],
+            ..Default::default()
+        };
+        let c_gap = CompiledStepPattern::compile(&pat_gap_ref).unwrap();
+        let ok_rows = [
+            StepRow { mask: 1, tool: 7, io: 1 },
+            StepRow { mask: 0, tool: 9, io: 2 },
+            StepRow { mask: 2, tool: 7, io: 3 },
+        ];
+        let bad_rows = [
+            StepRow { mask: 1, tool: 7, io: 1 },
+            StepRow { mask: 4, tool: 9, io: 2 },
+            StepRow { mask: 2, tool: 7, io: 3 },
+        ];
+        println!(
+            "across_gap_ref: clean={} forbidden_blocked={}",
+            c_gap.match_rows(&ok_rows) == Some(vec![(0, 0), (2, 2)]),
+            c_gap.is_match(&bad_rows) == false
+        );
+
+        let empty_err = CompiledStepPattern::compile(&StepPattern::default()).is_err();
+        let consec_gap = CompiledStepPattern::compile(&StepPattern {
+            sequence: vec![gap_el(0, None), gap_el(0, None)],
+            ..Default::default()
+        })
+        .is_err();
+        let too_many_states = CompiledStepPattern::compile(&StepPattern {
+            sequence: vec![StepElement { step: Some(Pred(0)), min: Some(600), max: Some(600), ..Default::default() }],
+            ..Default::default()
+        })
+        .is_err();
+        println!("compile_rejects: empty={empty_err} consec_gap={consec_gap} too_many_states={too_many_states}");
+    }
+}
+
+#[unconfined]
+fn main() {
+    harness::run_self_check();
+}

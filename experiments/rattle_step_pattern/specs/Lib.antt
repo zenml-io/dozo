@@ -1,0 +1,116 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
+    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.step_pattern.types use AbsentRule, BackRef, CompiledStepPattern, El, GapRef, StepRow
+from native.Bits use test_bit
+from native.List use get_elem?, get_or
+
+-- Packed 64-bit bitset membership.
+abbrev pub bitset_has : List ℕ → ℕ → Bool
+bitset_has set i = test_bit (get_or set (i / 64) 0) (i % 64)
+
+-- No bit past `limit` is set in `set`.
+abbrev pub bits_bounded : List ℕ → ℕ → Type 0
+bits_bounded set limit =
+    (i : ℕ) → limit < i → bitset_has set i ≡ false
+
+-- Next element's boundary node (or `final_node` for the last element).
+abbrev pub next_boundary : List El → ℕ → ℕ → ℕ
+next_boundary els final_node x =
+    elim (get_elem? els (x + 1)) [
+        Some next_el ↦ next_el.base
+      | None ↦ final_node
+    ]
+
+-- Pre-layout validity of an element (before `base` and `gap_refs` are assigned).
+abbrev pub pre_el_valid : El → Type 0
+pre_el_valid el =
+    (el.min ≤ el.cap)
+    × elim el.pred_bit [ Some b ↦ b < 64 | None ↦ ⊤ ]
+
+abbrev pub all_pre_els_valid : List El → Type 0
+all_pre_els_valid els =
+    (x : ℕ) → (el : El) → get_elem? els x ≡ Some el → pre_el_valid el
+
+abbrev pub all_absent_bits_valid : List AbsentRule → Type 0
+all_absent_bits_valid rules =
+    (r : ℕ) → (rule : AbsentRule) → get_elem? rules r ≡ Some rule → rule.step.field-0 < 64
+
+-- Layout validity of `els` and `node_info` (before `gap_refs` indices are resolved).
+abbrev pub layout_valid : List El → List (ℕ × ℕ) → ℕ → Type 0
+layout_valid els node_info final_node =
+    (final_node ≤ 512)
+    × (length node_info ≡ final_node + 1)
+    × ((x : ℕ) → (el : El) → get_elem? els x ≡ Some el →
+        pre_el_valid el
+        × (el.base + el.cap < final_node)
+        × (next_boundary els final_node x ≡ el.base + el.cap + 1))
+    × ((node : ℕ) → (info : ℕ × ℕ) → get_elem? node_info node ≡ Some info →
+        (node < final_node →
+            (info.0 < length els)
+            × ((el : El) → get_elem? els info.0 ≡ Some el →
+                (info.1 ≤ el.cap) × (node ≡ el.base + info.1)))
+        × (node ≡ final_node → (info.0 ≡ length els) × (info.1 ≡ 0)))
+
+-- Partial layout invariant during `assign_nodes` for prefix `0..x` with running `next_base`.
+abbrev pub layout_prefix : List El → List (ℕ × ℕ) → ℕ → ℕ → Type 0
+layout_prefix els node_info x next_base =
+    (x ≤ length els)
+    × (next_base ≤ 512)
+    × (length node_info ≡ next_base)
+    × ((j : ℕ) → (el : El) → get_elem? els j ≡ Some el → pre_el_valid el)
+    × ((j : ℕ) → j < x → (el : El) → get_elem? els j ≡ Some el →
+        (el.base + el.cap < next_base)
+        × (j + 1 < x → (el2 : El) → get_elem? els (j + 1) ≡ Some el2 → el2.base ≡ el.base + el.cap + 1)
+        × (j + 1 ≡ x → next_base ≡ el.base + el.cap + 1))
+    × ((node : ℕ) → (info : ℕ × ℕ) → get_elem? node_info node ≡ Some info →
+        (info.0 < x)
+        × ((el : El) → get_elem? els info.0 ≡ Some el → (info.1 ≤ el.cap) × (node ≡ el.base + info.1)))
+
+-- Structural validity of a single compiled element at index `x`.
+abbrev pub valid_el : List El → List GapRef → ℕ → ℕ → El → Type 0
+valid_el els gap_refs final_node x el =
+    pre_el_valid el
+    × (el.base + el.cap < final_node)
+    × (next_boundary els final_node x ≡ el.base + el.cap + 1)
+    × elim el.back_ref [
+        BackRef.None ↦ ⊤
+      | BackRef.Adjacent ↦ ⊤
+      | BackRef.AcrossGap r ↦ r < length gap_refs
+    ]
+
+-- Structural validity of `CompiledStepPattern`.
+abbrev pub valid_compiled : CompiledStepPattern → Type 0
+valid_compiled c =
+    (c.final_node ≤ 512)
+    × (c.words ≡ (c.final_node + 64) / 64)
+    × (length c.node_info ≡ c.final_node + 1)
+    × ((x : ℕ) → (el : El) → get_elem? c.els x ≡ Some el → valid_el c.els c.gap_refs c.final_node x el)
+    × ((node : ℕ) → (info : ℕ × ℕ) → get_elem? c.node_info node ≡ Some info →
+        (node < c.final_node →
+            (info.0 < length c.els)
+            × ((el : El) → get_elem? c.els info.0 ≡ Some el →
+                (info.1 ≤ el.cap) × (node ≡ el.base + info.1)))
+        × (node ≡ c.final_node → (info.0 ≡ length c.els) × (info.1 ≡ 0)))
+    × ((r : ℕ) → (gr : GapRef) → get_elem? c.gap_refs r ≡ Some gr → gr.gap_boundary ≤ c.final_node)
+
+-- Key / equality / consumable specs.
+abbrev pub key_spec : StepRow → Bool → Bool → Option (ℕ × ℕ)
+key_spec r tool input =
+    cond ((tool && eqb r.tool 0) || (input && eqb r.io 0))
+        None
+        (Some (cond tool r.tool 0, cond input r.io 0))
+
+abbrev pub consumable_spec : El → StepRow → Bool
+consumable_spec el row =
+    elim el.pred_bit [
+        Some b ↦ test_bit row.mask b
+      | None ↦ true
+    ] && eqb (bit_and row.mask el.forbid) 0
+
+-- Every row vector in `feasible` has length `limit`.
+abbrev pub all_feasible_len : List (List Bool) → ℕ → Type 0
+all_feasible_len feasible limit =
+    (r : ℕ) → (row : List Bool) → get_elem? feasible r ≡ Some row → length row ≡ limit
