@@ -1,0 +1,363 @@
+//! Kura's Bloom codec (kura-engine/src/bloom.rs), lifted out to prove in Rattle.
+//! Step 3: `decode_bloom_frame` (and its callees) in plain Rattle, proved `#[total]`
+//! (never panics, never reads out of bounds, always terminates for any input bytes).
+//! The unproved parts and self-check harness sit in `mod harness` (`#![dialect(Rust)]`)
+//! until Step 4.
+
+#![targets("x86_64-linux")]
+
+#[derive(Debug, Drop)]
+pub enum KuraError {
+    CorruptData(String),
+}
+pub type Result<T> = std::result::Result<T, KuraError>;
+
+#[derive(Clone, Debug, Drop)]
+pub struct CompactBloom {
+    pub num_hashes: u8,
+    pub bits: Vec<u8>,
+}
+
+/// Both filters of one run, as stored in its Bloom frame.
+#[derive(Clone, Debug, Drop)]
+pub struct RunBlooms {
+    pub trace: CompactBloom,
+    pub thread: CompactBloom,
+}
+
+/// zstd skippable-frame magic (any of `0x184D2A50..=0x184D2A5F`): zstd decoders skip the frame.
+const SKIPPABLE_MAGIC: u32 = 0x184D_2A5B;
+/// Payload magic + format version inside the skippable frame.
+const BLOOM_FRAME_MAGIC: &[u8; 5] = b"KRBL\x01";
+const FRAME_HEADER_LEN: usize = 8;
+const CHECKSUM_LEN: usize = 8;
+/// The largest frame Kura writes is ~48 KiB (32 KiB trace + 16 KiB thread filters); anything far
+/// bigger is corruption, refused before it is fetched or decoded.
+pub const MAX_BLOOM_FRAME_BYTES: u64 = 256 * 1024;
+/// `num_hashes` bound for a stored filter (the writer uses 3..=10); bounds per-lookup work.
+const MAX_NUM_HASHES: u8 = 32;
+
+#[total]
+fn corrupt(why: &str) -> KuraError {
+    let mut msg = String::from("bloom frame: ");
+    msg.push_str(why);
+    KuraError::CorruptData(msg)
+}
+
+/// One FNV-1a pass over slices, used by [`standin_digest`].
+#[total]
+fn fnv1a_pass(seed: u64, parts: &[&[u8]]) -> u64 {
+    let mut h = seed;
+    for part in parts {
+        for &b in *part {
+            h = (h ^ (b as u64)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// Stand-in for blake3: 16 bytes from two FNV-1a passes with different offsets.
+#[total]
+fn standin_digest(parts: &[&[u8]]) -> [u8; 16] {
+    let a = fnv1a_pass(0xcbf2_9ce4_8422_2325, parts).to_le_bytes();
+    let b = fnv1a_pass(0x8422_2325_cbf2_9ce4, parts).to_le_bytes();
+    [
+        a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+    ]
+}
+
+/// First 8 bytes of `standin_digest(len(run_id) u32 LE | run_id | body)`. Binding the run id means
+/// a frame that is valid for run A does not verify as run B's.
+#[total]
+fn frame_checksum(run_id: &str, body: &[u8]) -> [u8; CHECKSUM_LEN] {
+    let len_bytes = ((run_id.len() & 0xffff_ffff) as u32).to_le_bytes();
+    let d = standin_digest(&[&len_bytes, run_id.as_bytes(), body]);
+    [d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]
+}
+
+impl RunBlooms {
+    /// Filters that match everything (empty bitsets): what a run whose frame failed to decode
+    /// gets, so it is never pruned and its frame is not re-fetched by every query.
+    #[total]
+    pub fn match_all() -> Self {
+        Self {
+            trace: CompactBloom { num_hashes: 0, bits: Vec::new() },
+            thread: CompactBloom { num_hashes: 0, bits: Vec::new() },
+        }
+    }
+
+    /// Bytes this value holds in RAM: its weight in `RunIo`'s decoded cache.
+    #[total]
+    pub fn heap_bytes(&self) -> usize
+        requires { length self.now.trace.bits + length self.now.thread.bits + 64 < 2 ^ 64 }
+        ensures { result ≡ length self.now.trace.bits + length self.now.thread.bits + 64 }
+    {
+        self.trace.bits.len() + self.thread.bits.len() + 64
+    }
+}
+
+#[total]
+fn take_filter<'a>(rest: &'a [u8]) -> Result<(CompactBloom, &'a [u8])>
+    ensures {
+        elim result [
+            Ok pair ↦ length pair.0.bits + length pair.1.now ≤ length rest.now
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let Some((&k, tail)) = rest.split_first() else {
+        return Err(corrupt("truncated filter"));
+    };
+    let Some((len_bytes, tail)) = tail.split_at_checked(4) else {
+        return Err(corrupt("truncated filter length"));
+    };
+    let len = u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+    let Some((bits, tail)) = tail.split_at_checked(len) else {
+        return Err(corrupt("filter longer than frame"));
+    };
+    if k < 1 || k > MAX_NUM_HASHES || bits.is_empty() {
+        return Err(corrupt("invalid filter parameters"));
+    }
+    Ok((CompactBloom { num_hashes: k, bits: bits.to_vec() }, tail))
+}
+
+/// Decode run `run_id`'s frame written by [`encode_bloom_frame`]. Every length is checked against
+/// the bytes actually present and the checksum (which covers `run_id`) must match, so a
+/// truncated, bit-rotted, foreign or other-run frame is `CorruptData`, never a panic, a huge
+/// allocation, or a filter with silently wrong bits.
+#[total]
+pub fn decode_bloom_frame(run_id: &str, raw: &[u8]) -> Result<(RunBlooms, usize)> {
+    if raw.len() > MAX_BLOOM_FRAME_BYTES as usize {
+        return Err(corrupt("frame too large"));
+    }
+    let Some((header, payload)) = raw.split_at_checked(FRAME_HEADER_LEN) else {
+        return Err(corrupt("truncated header"));
+    };
+    let magic = SKIPPABLE_MAGIC.to_le_bytes();
+    if header[0] != magic[0] || header[1] != magic[1] || header[2] != magic[2] || header[3] != magic[3] {
+        return Err(corrupt("bad frame magic"));
+    }
+    let declared_len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if declared_len != payload.len() {
+        return Err(corrupt("frame length mismatch"));
+    }
+    if payload.len() < CHECKSUM_LEN {
+        return Err(corrupt("truncated checksum"));
+    }
+    let Some((body, sum)) = payload.split_at_checked(payload.len() - CHECKSUM_LEN) else {
+        return Err(corrupt("truncated checksum"));
+    };
+    let expected_sum = frame_checksum(run_id, body);
+    if expected_sum.as_slice() != sum {
+        return Err(corrupt("checksum mismatch"));
+    }
+    let Some((payload_magic, rest)) = body.split_at_checked(5) else {
+        return Err(corrupt("bad payload magic"));
+    };
+    if payload_magic != BLOOM_FRAME_MAGIC.as_slice() {
+        return Err(corrupt("bad payload magic"));
+    }
+    let (trace, rest) = take_filter(rest)?;
+    let (thread, rest) = take_filter(rest)?;
+    if !rest.is_empty() {
+        return Err(corrupt("trailing bytes"));
+    }
+    let blooms = RunBlooms { trace, thread };
+    let weight = blooms.heap_bytes();
+    Ok((blooms, weight))
+}
+
+mod harness {
+    #![dialect(Rust)]
+
+    use super::{
+        BLOOM_FRAME_MAGIC, CompactBloom, FRAME_HEADER_LEN, RunBlooms, SKIPPABLE_MAGIC,
+        decode_bloom_frame, frame_checksum, standin_digest,
+    };
+
+    const B64_ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    fn encode_base64(input: &[u8]) -> String {
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(B64_ALPHABET[((n >> 18) & 63) as usize] as char);
+            out.push(B64_ALPHABET[((n >> 12) & 63) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(B64_ALPHABET[((n >> 6) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(B64_ALPHABET[(n & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, &'static str> {
+        let bytes = input.as_bytes();
+        if !bytes.len().is_multiple_of(4) {
+            return Err("invalid base64 length");
+        }
+        let val = |c: u8| -> std::result::Result<u32, &'static str> {
+            match c {
+                b'A'..=b'Z' => Ok((c - b'A') as u32),
+                b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+                b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+                b'+' => Ok(62),
+                b'/' => Ok(63),
+                _ => Err("invalid base64 character"),
+            }
+        };
+        let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+        let last = bytes.len() / 4;
+        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+            let a = val(chunk[0])?;
+            let b = val(chunk[1])?;
+            let pad2 = chunk[2] == b'=';
+            let pad3 = chunk[3] == b'=';
+            if (pad3 || pad2) && i + 1 != last || pad2 && !pad3 {
+                return Err("misplaced base64 padding");
+            }
+            let c = if pad2 { 0 } else { val(chunk[2])? };
+            let d = if pad3 { 0 } else { val(chunk[3])? };
+            if (pad2 && (b & 0x0f) != 0) || (pad3 && (c & 0x03) != 0) {
+                return Err("non-zero base64 padding bits");
+            }
+            let n = (a << 18) | (b << 12) | (c << 6) | d;
+            out.push(((n >> 16) & 0xff) as u8);
+            if !pad2 {
+                out.push(((n >> 8) & 0xff) as u8);
+            }
+            if !pad3 {
+                out.push((n & 0xff) as u8);
+            }
+        }
+        Ok(out)
+    }
+
+    impl CompactBloom {
+        pub fn with_capacity(expected_items: usize, bits_per_item: usize, max_bytes: usize) -> Self {
+            let items = expected_items.max(1);
+            let raw_bits = items.saturating_mul(bits_per_item.max(8));
+            let byte_len = raw_bits.div_ceil(8).clamp(16, max_bytes.max(16));
+            let total_bits = byte_len * 8;
+            let k = (((total_bits as f64) / (items as f64)) * std::f64::consts::LN_2)
+                .round()
+                .clamp(3.0, 10.0) as u8;
+            Self {
+                num_hashes: k,
+                bits: vec![0u8; byte_len],
+            }
+        }
+
+        fn hash_pair(item: &[u8]) -> (u64, u64) {
+            let bytes = standin_digest(&[item]);
+            let h1 = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+            let h2 = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) | 1;
+            (h1, h2)
+        }
+
+        pub fn insert_bytes(&mut self, item: &[u8]) {
+            if self.bits.is_empty() {
+                return;
+            }
+            let bit_len = (self.bits.len() as u64) * 8;
+            let (h1, h2) = Self::hash_pair(item);
+            for i in 0..u64::from(self.num_hashes) {
+                let idx = (h1.wrapping_add(i.wrapping_mul(h2)) % bit_len) as usize;
+                self.bits[idx / 8] |= 1u8 << (idx % 8);
+            }
+        }
+
+        pub fn might_contain_bytes(&self, item: &[u8]) -> bool {
+            if self.bits.is_empty() {
+                return true;
+            }
+            let bit_len = (self.bits.len() as u64) * 8;
+            let (h1, h2) = Self::hash_pair(item);
+            for i in 0..u64::from(self.num_hashes) {
+                let idx = (h1.wrapping_add(i.wrapping_mul(h2)) % bit_len) as usize;
+                if (self.bits[idx / 8] & (1u8 << (idx % 8))) == 0 {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    pub fn encode_bloom_frame(run_id: &str, blooms: &RunBlooms) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(32 + blooms.trace.bits.len() + blooms.thread.bits.len());
+        payload.extend_from_slice(BLOOM_FRAME_MAGIC);
+        for b in [&blooms.trace, &blooms.thread] {
+            payload.push(b.num_hashes);
+            payload.extend_from_slice(&(b.bits.len() as u32).to_le_bytes());
+            payload.extend_from_slice(&b.bits);
+        }
+        let sum = frame_checksum(run_id, &payload);
+        payload.extend_from_slice(&sum);
+        let mut out = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
+        out.extend_from_slice(&SKIPPABLE_MAGIC.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    pub fn find_trailing_bloom_frame(run_id: &str, tail: &[u8]) -> Option<RunBlooms> {
+        let magic = SKIPPABLE_MAGIC.to_le_bytes();
+        (0..tail.len().saturating_sub(FRAME_HEADER_LEN - 1)).find_map(|i| {
+            let frame = &tail[i..];
+            let fits = frame[..4] == magic
+                && u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize == frame.len() - FRAME_HEADER_LEN;
+            fits.then(|| decode_bloom_frame(run_id, frame).ok()).flatten().map(|(b, _)| b)
+        })
+    }
+
+    #[unconfined]
+    pub fn run_self_check() {
+        let mut bloom = CompactBloom::with_capacity(1_000, 10, 8_192);
+        for i in 0u32..1_000 {
+            bloom.insert_bytes(format!("thread-{i:06}").as_bytes());
+        }
+        let missing = (0u32..1_000).filter(|i| !bloom.might_contain_bytes(format!("thread-{i:06}").as_bytes())).count();
+        let fps = (1_000u32..2_000).filter(|i| bloom.might_contain_bytes(format!("thread-{i:06}").as_bytes())).count();
+        println!("k={} bytes={} false_negatives={missing} false_positives={fps}/1000", bloom.num_hashes, bloom.bits.len());
+
+        let b64 = encode_base64(&bloom.bits);
+        println!("base64 round trip: {}", decode_base64(&b64).as_deref() == Ok(&bloom.bits[..]));
+        println!("base64 rejects: {:?} {:?} {:?}", decode_base64("QUJ"), decode_base64("QR=="), decode_base64("Q=JD"));
+
+        let blooms = RunBlooms { trace: bloom.clone(), thread: CompactBloom::with_capacity(10, 10, 64) };
+        let frame = encode_bloom_frame("run-a", &blooms);
+        let (back, weight) = decode_bloom_frame("run-a", &frame).unwrap();
+        println!("frame len={} weight={weight} round trip: {}", frame.len(), back.trace.bits == blooms.trace.bits && back.thread.bits == blooms.thread.bits);
+        println!("other run refused: {}", decode_bloom_frame("run-b", &frame).is_err());
+        let mut accepted = 0usize;
+        for i in 0..frame.len() {
+            let mut bad = frame.clone();
+            bad[i] ^= 0x40;
+            accepted += usize::from(decode_bloom_frame("run-a", &bad).is_ok());
+            accepted += usize::from(decode_bloom_frame("run-a", &frame[..i]).is_ok());
+        }
+        println!("corrupted or truncated frames accepted: {accepted} of {}", frame.len() * 2);
+
+        let mut extent = SKIPPABLE_MAGIC.to_le_bytes().to_vec();
+        extent.extend_from_slice(&[9, 0, 0, 0, 1, 2, 3]);
+        extent.extend_from_slice(&frame);
+        println!("trailing frame found: {}", find_trailing_bloom_frame("run-a", &extent).is_some());
+        println!("match_all never prunes: {}", RunBlooms::match_all().trace.might_contain_bytes(b"anything"));
+    }
+}
+
+#[unconfined]
+fn main() {
+    harness::run_self_check();
+}

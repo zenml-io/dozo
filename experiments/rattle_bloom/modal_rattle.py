@@ -6,6 +6,7 @@
 
     uv run --no-project --with modal modal run -e dev experiments/rattle_bloom/modal_rattle.py::preflight
     uv run --no-project --with modal modal run --detach -e dev experiments/rattle_bloom/modal_rattle.py::bootstrap
+    uv run --no-project --with modal modal run -e dev experiments/rattle_bloom/modal_rattle.py::dev [--only PREFIX]
     uv run --no-project --with modal modal run -e dev experiments/rattle_bloom/modal_rattle.py::check
 
 Rattle only runs on x86-64 Linux with AVX2 and has no prebuilt compiler, so `bootstrap` runs
@@ -130,6 +131,25 @@ def build_and_run(target: str = "//:bloom") -> str:
     return f"exit code {done.returncode}, output {verdict}:\n{done.stdout}{tail}"
 
 
+@app.function(image=experiment_image, volumes={str(VOLUME_DIR): volume}, cpu=4, memory=16384, timeout=1800)
+def dev_check(target: str = "//:bloom.dev", only: str = "") -> str:
+    if not SAVED.exists():
+        raise RuntimeError("no compiler on the Volume yet; run the `bootstrap` entrypoint first")
+    require_avx2()
+    COMPILER.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(SAVED, COMPILER)
+    cache = VOLUME_DIR / RATTLE_COMMIT / "bazel-cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    extra = f" -- --only {only}" if only else ""
+    cmd = f"bazel run --spawn_strategy=local --disk_cache={cache} {target}{extra}"
+    print(f"$ {cmd}", flush=True)
+    try:
+        done = subprocess.run(["bash", "-c", cmd], cwd=EXPERIMENT, capture_output=True, text=True)
+    finally:
+        volume.commit()
+    return f"exit code {done.returncode}\n{done.stdout}{done.stderr}"
+
+
 @app.local_entrypoint()
 def preflight() -> None:
     print(run_preflight.remote())
@@ -138,6 +158,11 @@ def preflight() -> None:
 @app.local_entrypoint()
 def bootstrap(force: bool = False) -> None:
     print(build_compiler.remote(force))
+
+
+@app.local_entrypoint()
+def dev(target: str = "//:bloom.dev", only: str = "") -> None:
+    print(dev_check.remote(target, only))
 
 
 @app.local_entrypoint()
