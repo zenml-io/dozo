@@ -669,6 +669,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "dozo-engine"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "arrow",
+ "async-trait",
+ "axum",
+ "bincode",
+ "blake3",
+ "bytes",
+ "chrono",
+ "clap",
+ "crc32fast",
+ "flate2",
+ "fst",
+ "futures",
+ "memchr",
+ "moka",
+ "object_store",
+ "opentelemetry-proto",
+ "parquet",
+ "prost",
+ "roaring",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ulid",
+ "zstd",
+]
+
+[[package]]
+name = "dozo-engine-fuzz"
+version = "0.0.0"
+dependencies = [
+ "dozo-engine",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1227,47 +1269,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "dozo-engine"
-version = "0.1.0"
-dependencies = [
- "arc-swap",
- "arrow",
- "async-trait",
- "axum",
- "bincode",
- "blake3",
- "bytes",
- "chrono",
- "clap",
- "crc32fast",
- "flate2",
- "fst",
- "futures",
- "moka",
- "object_store",
- "opentelemetry-proto",
- "parquet",
- "prost",
- "roaring",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ulid",
- "zstd",
-]
-
-[[package]]
-name = "dozo-engine-fuzz"
-version = "0.0.0"
-dependencies = [
- "dozo-engine",
- "libfuzzer-sys",
 ]
 
 [[package]]
