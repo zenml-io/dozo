@@ -1,8 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    List, None, Some, length, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+    Bool, List, None, Option, Some, [], false, length, true, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌↔◌, ◌⊎◌
 from Rattle.step_pattern.crate.given use
     apply_absent_rules-given,
     apply_one_absent-given,
@@ -20,8 +21,12 @@ from Rattle.step_pattern.crate.given use
     validate_absent-given,
     zero_words-given
 from Rattle.step_pattern.specs use
-    all_feasible_len, all_pre_els_valid, bits_bounded, layout_prefix, layout_valid
+    advance_spec, all_feasible_len, all_pre_els_valid, bits_bounded, bitset_has, close_up_to,
+    eligible_target, feasible_exact, has_trailing_gap, last_forbid_exact, latest_exact,
+    layout_prefix, layout_valid, nfa_hist, nfa_reach, pair_eq, row_forbids, word_reaches
 from Rattle.step_pattern.types use AbsentRule, BackRef, El, GapRef
+from Rattle.std.specs.Collections.Hashed use Map, lookup
+from native.Bits use test_bit
 from native.List use get_elem?, get_or
 
 abbrev pub zero_words {𝓁} : zero_words-given {𝓁, _}
@@ -57,7 +62,8 @@ abbrev pub apply_one_absent {𝓁} : apply_one_absent-given {𝓁, _}
 apply_one_absent = record {
   loop-x = λ now.
     (now.x ≤ length now.els.old)
-    × all_pre_els_valid now.els.old;
+    × all_pre_els_valid now.els.old
+    × (has_trailing_gap now.args.els.old → has_trailing_gap now.els.old);
   loop-x-measure = λ now. length now.els - now.x;
 }
 
@@ -65,7 +71,8 @@ abbrev pub apply_absent_rules {𝓁} : apply_absent_rules-given {𝓁, _}
 apply_absent_rules = record {
   loop-ri = λ now.
     (now.ri ≤ length now.args.rules.now)
-    × all_pre_els_valid now.els.old;
+    × all_pre_els_valid now.els.old
+    × (has_trailing_gap now.args.els.old → has_trailing_gap now.els.old);
   loop-ri-measure = λ now. length now.rules - now.ri;
 }
 
@@ -83,7 +90,9 @@ push_el_nodes = record {
 
 abbrev pub assign_nodes {𝓁} : assign_nodes-given {𝓁, _}
 assign_nodes = record {
-  loop-x = λ now. layout_prefix now.els.old now.node_info now.x now.next_base;
+  loop-x = λ now.
+    layout_prefix now.els.old now.node_info now.x now.next_base
+    × (has_trailing_gap now.args.els.old → has_trailing_gap now.els.old);
   loop-x-measure = λ now. length now.els - now.x;
 }
 
@@ -92,6 +101,7 @@ collect_gap_refs = record {
   loop-gx = λ now.
     (now.gx ≤ length now.els.old)
     × layout_valid now.els.old now.args.node_info.now now.args.final_node
+    × (has_trailing_gap now.args.els.old → has_trailing_gap now.els.old)
     × ((j : ℕ) → j < now.gx → (el : El) → get_elem? now.els.old j ≡ Some el →
         elim el.back_ref [
             BackRef.None ↦ ⊤
@@ -105,7 +115,13 @@ collect_gap_refs = record {
 
 abbrev pub impl-CompiledStepPattern-el_is_done {𝓁} : impl-CompiledStepPattern-el_is_done-given {𝓁, _}
 impl-CompiledStepPattern-el_is_done = record {
-  loop-k = λ now. (1 ≤ now.k) × (now.k ≤ now.args.el.now.cap + 1);
+  loop-k = λ now.
+    (1 ≤ now.k)
+    × (now.args.el.now.min ≤ now.k)
+    × (now.k ≤ now.args.el.now.cap + 1)
+    × (now.args.el.now.min ≡ 0 → bitset_has now.args.set.now now.args.el.now.base ≡ false)
+    × ((j : ℕ) → 1 ≤ j → now.args.el.now.min ≤ j → j < now.k →
+        bitset_has now.args.set.now (now.args.el.now.base + j) ≡ false);
   loop-k-measure = λ now. now.el.cap + 1 - now.k;
 }
 
@@ -114,7 +130,10 @@ impl-CompiledStepPattern-close = record {
   loop-x = λ now.
     (now.x ≤ length now.args.self.now.els)
     × (length now.set.old ≡ now.args.self.now.words)
-    × bits_bounded now.set.old now.args.self.now.final_node;
+    × bits_bounded now.set.old now.args.self.now.final_node
+    × ((node : ℕ) → node ≤ now.args.self.now.final_node →
+        (bitset_has now.set.old node ≡ true)
+        ↔ close_up_to now.args.self.now (λ n. bitset_has now.args.set.old n ≡ true) now.x node);
   loop-x-measure = λ now. length now.self.els - now.x;
 }
 
@@ -122,7 +141,18 @@ abbrev pub impl-CompiledStepPattern-step_word {𝓁} : impl-CompiledStepPattern-
 impl-CompiledStepPattern-step_word = record {
   loop-bits = λ now.
     (length now.next.old ≡ now.args.self.now.words)
-    × bits_bounded now.next.old now.args.self.now.final_node;
+    × bits_bounded now.next.old now.args.self.now.final_node
+    × ((tz : ℕ) → test_bit now.bits tz ≡ true → test_bit now.args.word tz ≡ true)
+    × ((t : ℕ) →
+        (bitset_has now.next.old t ≡ true)
+        ↔ ((bitset_has now.args.next.old t ≡ true)
+            ⊎ ((tz : ℕ) × (tz < 64) × (test_bit now.args.word tz ≡ true) × (test_bit now.bits tz ≡ false)
+                × (now.args.wi * 64 + tz < now.args.self.now.final_node)
+                × (advance_spec now.args.self.now now.args.rows.now now.args.i (now.args.wi * 64 + tz) now.args.latest.now now.args.last_forbidden.now ≡ Some t))))
+    × ((now.any ≡ true)
+        ↔ ((t : ℕ) × (tz : ℕ) × (tz < 64) × (test_bit now.args.word tz ≡ true) × (test_bit now.bits tz ≡ false)
+            × (now.args.wi * 64 + tz < now.args.self.now.final_node)
+            × (advance_spec now.args.self.now now.args.rows.now now.args.i (now.args.wi * 64 + tz) now.args.latest.now now.args.last_forbidden.now ≡ Some t)));
   loop-bits-measure = λ now. now.bits;
 }
 
@@ -131,7 +161,16 @@ impl-CompiledStepPattern-step_all_words = record {
   loop-wi = λ now.
     (now.wi ≤ now.args.self.now.words)
     × (length now.next.old ≡ now.args.self.now.words)
-    × bits_bounded now.next.old now.args.self.now.final_node;
+    × bits_bounded now.next.old now.args.self.now.final_node
+    × ((t : ℕ) →
+        (bitset_has now.next.old t ≡ true)
+        ↔ ((node : ℕ) × (node < now.wi * 64) × (node < now.args.self.now.final_node)
+            × (bitset_has now.args.cur.now node ≡ true)
+            × (advance_spec now.args.self.now now.args.rows.now now.args.i node now.args.latest.now now.args.last_forbidden.now ≡ Some t)))
+    × ((now.any ≡ true)
+        ↔ ((t : ℕ) × (node : ℕ) × (node < now.wi * 64) × (node < now.args.self.now.final_node)
+            × (bitset_has now.args.cur.now node ≡ true)
+            × (advance_spec now.args.self.now now.args.rows.now now.args.i node now.args.latest.now now.args.last_forbidden.now ≡ Some t)));
   loop-wi-measure = λ now. now.self.words - now.wi;
 }
 
@@ -139,7 +178,18 @@ abbrev pub impl-CompiledStepPattern-update_latest {𝓁} : impl-CompiledStepPatt
 impl-CompiledStepPattern-update_latest = record {
   loop-r = λ now.
     (now.r ≤ length now.args.self.now.gap_refs)
-    × (length now.latest.old ≡ length now.args.self.now.gap_refs);
+    × (length now.latest.old ≡ length now.args.self.now.gap_refs)
+    × ((j : ℕ) → j < now.r → (gr : GapRef) → (lat : Map (ℕ × ℕ) ℕ) →
+        get_elem? now.args.self.now.gap_refs j ≡ Some gr →
+        get_elem? now.latest.old j ≡ Some lat →
+        (key : ℕ × ℕ) →
+        elim (lookup lat (pair_eq key)) [
+            None ↦ (p : ℕ) → eligible_target now.args.self.now now.args.rows.now gr now.args.i key p → ⊥
+          | Some p ↦
+                eligible_target now.args.self.now now.args.rows.now gr now.args.i key p
+                × ((p2 : ℕ) → eligible_target now.args.self.now now.args.rows.now gr now.args.i key p2 → p2 ≤ p)
+        ])
+    × ((j : ℕ) → now.r ≤ j → get_elem? now.latest.old j ≡ get_elem? now.args.latest.old j);
   loop-r-measure = λ now. length now.self.gap_refs - now.r;
 }
 
@@ -149,7 +199,24 @@ impl-CompiledStepPattern-update_feasible = record {
     (now.ur ≤ length now.args.self.now.gap_refs)
     × (length now.feasible.old ≡ length now.args.self.now.gap_refs)
     × all_feasible_len now.feasible.old now.args.limit
-    × (length now.last_forbidden.old ≡ length now.args.self.now.gap_refs);
+    × (length now.last_forbidden.old ≡ length now.args.self.now.gap_refs)
+    × ((j : ℕ) → j < now.ur → (gr : GapRef) → (frow : List Bool) →
+        get_elem? now.args.self.now.gap_refs j ≡ Some gr →
+        get_elem? now.feasible.old j ≡ Some frow →
+        (p : ℕ) → p < now.args.i + 1 →
+        (get_or frow p false ≡ true) ↔ nfa_hist now.args.self.now now.args.rows.now (now.args.i + 1) (p + 1) gr.gap_boundary)
+    × ((j : ℕ) → now.ur ≤ j → get_elem? now.feasible.old j ≡ get_elem? now.args.feasible.old j)
+    × ((j : ℕ) → j < now.ur → (gr : GapRef) → (lf : Option ℕ) →
+        get_elem? now.args.self.now.gap_refs j ≡ Some gr →
+        get_elem? now.last_forbidden.old j ≡ Some lf →
+        elim lf [
+            None ↦ (q : ℕ) → q < now.args.i + 1 → row_forbids now.args.rows.now q gr.gap_forbid ≡ false
+          | Some f ↦
+                (f < now.args.i + 1)
+                × (row_forbids now.args.rows.now f gr.gap_forbid ≡ true)
+                × ((q : ℕ) → f < q → q < now.args.i + 1 → row_forbids now.args.rows.now q gr.gap_forbid ≡ false)
+        ])
+    × ((j : ℕ) → now.ur ≤ j → get_elem? now.last_forbidden.old j ≡ get_elem? now.args.last_forbidden.old j);
   loop-ur-measure = λ now. length now.self.gap_refs - now.ur;
 }
 
@@ -160,19 +227,28 @@ impl-CompiledStepPattern-simulate = record {
     × (length now.feasible ≡ now.init_r)
     × all_feasible_len now.feasible now.args.limit
     × (length now.latest ≡ now.init_r)
+    × ((j : ℕ) → (lat : Map (ℕ × ℕ) ℕ) → get_elem? now.latest j ≡ Some lat → lat ≡ [])
     × (length now.last_forbidden ≡ now.init_r)
+    × ((j : ℕ) → (lf : Option ℕ) → get_elem? now.last_forbidden j ≡ Some lf → lf ≡ None)
     × (length now.cur ≡ now.args.self.now.words)
     × bits_bounded now.cur now.args.self.now.final_node
+    × ((node : ℕ) → node ≤ now.args.self.now.final_node →
+        (bitset_has now.cur node ≡ true) ↔ nfa_reach now.args.self.now now.args.rows.now 0 node)
     × (length now.next ≡ now.args.self.now.words);
   loop-init_r-measure = λ now. length now.self.gap_refs - now.init_r;
   loop-i = λ now.
     (now.i ≤ now.args.limit)
     × (length now.cur ≡ now.args.self.now.words)
     × bits_bounded now.cur now.args.self.now.final_node
+    × ((node : ℕ) → node ≤ now.args.self.now.final_node →
+        (bitset_has now.cur node ≡ true) ↔ nfa_reach now.args.self.now now.args.rows.now now.i node)
     × (length now.next ≡ now.args.self.now.words)
     × (length now.feasible ≡ length now.args.self.now.gap_refs)
     × all_feasible_len now.feasible now.args.limit
+    × feasible_exact now.args.self.now now.args.rows.now now.i now.feasible
     × (length now.latest ≡ length now.args.self.now.gap_refs)
-    × (length now.last_forbidden ≡ length now.args.self.now.gap_refs);
+    × latest_exact now.args.self.now now.args.rows.now (now.i - 1) now.latest
+    × (length now.last_forbidden ≡ length now.args.self.now.gap_refs)
+    × last_forbid_exact now.args.self.now now.args.rows.now now.i now.last_forbidden;
   loop-i-measure = λ now. now.limit - now.i;
 }

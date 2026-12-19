@@ -4,6 +4,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
     ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from Rattle.step_pattern.types use AbsentRule, BackRef, CompiledStepPattern, El, GapRef, StepRow
+from Rattle.std.specs.Collections.Hashed use Map, lookup
 from native.Bits use test_bit
 from native.List use get_elem?, get_or
 
@@ -23,6 +24,22 @@ next_boundary els final_node x =
         Some next_el ↦ next_el.base
       | None ↦ final_node
     ]
+
+-- Shape of an implicit trailing gap (everything except `forbid` and `base`).
+abbrev pub is_trailing_gap_shape : El → Type 0
+is_trailing_gap_shape el =
+    (el.pred_bit ≡ None)
+    × (el.min ≡ 0)
+    × (el.cap ≡ 1)
+    × (el.unbounded ≡ true)
+    × (el.back_ref ≡ BackRef.None)
+    × (el.rep_tool ≡ false)
+    × (el.rep_input ≡ false)
+
+abbrev pub has_trailing_gap : List El → Type 0
+has_trailing_gap els =
+    (0 < length els)
+    × ((last : El) → get_elem? els (length els - 1) ≡ Some last → is_trailing_gap_shape last)
 
 -- Pre-layout validity of an element (before `base` and `gap_refs` are assigned).
 abbrev pub pre_el_valid : El → Type 0
@@ -95,13 +112,36 @@ valid_compiled c =
                 (info.1 ≤ el.cap) × (node ≡ el.base + info.1)))
         × (node ≡ c.final_node → (info.0 ≡ length c.els) × (info.1 ≡ 0)))
     × ((r : ℕ) → (gr : GapRef) → get_elem? c.gap_refs r ≡ Some gr → gr.gap_boundary ≤ c.final_node)
+    × (c.sticky_accept ≡ true →
+        (0 < length c.els)
+        × ((last : El) → get_elem? c.els (length c.els - 1) ≡ Some last →
+            is_trailing_gap_shape last × (last.forbid ≡ 0)))
 
 -- Key / equality / consumable specs.
+abbrev pub pair_eq : (ℕ × ℕ) → (ℕ × ℕ) → Bool
+pair_eq a b = eqb a.0 b.0 && eqb a.1 b.1
+
 abbrev pub key_spec : StepRow → Bool → Bool → Option (ℕ × ℕ)
 key_spec r tool input =
     cond ((tool && eqb r.tool 0) || (input && eqb r.io 0))
         None
         (Some (cond tool r.tool 0, cond input r.io 0))
+
+abbrev pub same_spec : List StepRow → ℕ → ℕ → Bool → Bool → Bool
+same_spec rows i j tool input =
+    elim (get_elem? rows i) [
+        Some ri ↦ elim (get_elem? rows j) [
+            Some rj ↦ elim (key_spec ri tool input) [
+                Some ka ↦ elim (key_spec rj tool input) [
+                    Some kb ↦ pair_eq ka kb
+                  | None ↦ false
+                ]
+              | None ↦ false
+            ]
+          | None ↦ false
+        ]
+      | None ↦ false
+    ]
 
 abbrev pub consumable_spec : El → StepRow → Bool
 consumable_spec el row =
@@ -114,3 +154,210 @@ consumable_spec el row =
 abbrev pub all_feasible_len : List (List Bool) → ℕ → Type 0
 all_feasible_len feasible limit =
     (r : ℕ) → (row : List Bool) → get_elem? feasible r ≡ Some row → length row ≡ limit
+
+-- ---- Step 4A: Exact epsilon-closure & bit-scanning transition semantics ----
+
+abbrev pub el_done_prop : (ℕ → Type 0) → El → Type 0
+el_done_prop P el =
+    ((el.min ≡ 0) × P el.base)
+    ⊎ ((k : ℕ) × (1 ≤ k) × (el.min ≤ k) × (k ≤ el.cap) × P (el.base + k))
+
+abbrev pub el_done_in : List ℕ → El → Type 0
+el_done_in set el = el_done_prop (λ n. bitset_has set n ≡ true) el
+
+abbrev pub close_up_to : CompiledStepPattern → (ℕ → Type 0) → ℕ → ℕ → Type 0
+close_up_to _ init zero node = init node
+close_up_to c init (suc x) node =
+    close_up_to c init x node
+    ⊎ elim (get_elem? c.els x) [
+        Some el ↦ (node ≡ next_boundary c.els c.final_node x) × el_done_prop (close_up_to c init x) el
+      | None ↦ ⊥
+    ]
+
+abbrev pub across_gap_ok :
+    GapRef → List StepRow → ℕ → Map (ℕ × ℕ) ℕ → Option ℕ → Bool
+across_gap_ok gr rows i lat last_forb =
+    elim (get_elem? rows i) [
+        Some ri ↦ elim (key_spec ri gr.ref_tool gr.ref_input) [
+            Some key ↦ elim (lookup lat (pair_eq key)) [
+                Some p ↦
+                    (elim last_forb [ Some f ↦ leb f p | None ↦ true ])
+                    && (elim gr.gap_max [ Some mx ↦ ltb p i && leb (i - 1 - p) mx | None ↦ true ])
+              | None ↦ false
+            ]
+          | None ↦ false
+        ]
+      | None ↦ false
+    ]
+
+abbrev pub advance_spec :
+    CompiledStepPattern → List StepRow → ℕ → ℕ → List (Map (ℕ × ℕ) ℕ) → List (Option ℕ) → Option ℕ
+advance_spec c rows i node latest last_forbidden =
+    elim (get_elem? c.node_info node) [
+        Some info ↦ elim (get_elem? c.els info.0) [
+            Some el ↦ elim (get_elem? rows i) [
+                Some row ↦ cond (consumable_spec el row)
+                    (cond (eqb info.1 0)
+                        (cond (leb 1 el.cap && elim el.back_ref [
+                            BackRef.None ↦ true
+                          | BackRef.Adjacent ↦ leb 1 i && same_spec rows i (i - 1) el.ref_tool el.ref_input
+                          | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                                Some gr ↦ elim (get_elem? latest r_idx) [
+                                    Some lat ↦ elim (get_elem? last_forbidden r_idx) [
+                                        Some lf ↦ across_gap_ok gr rows i lat lf
+                                      | None ↦ false
+                                    ]
+                                  | None ↦ false
+                                ]
+                              | None ↦ false
+                            ]
+                        ]) (Some (el.base + 1)) None)
+                        (cond ((el.rep_tool || el.rep_input)
+                               && not (leb 1 i && same_spec rows i (i - 1) el.rep_tool el.rep_input))
+                            None
+                            (cond (ltb info.1 el.cap)
+                                (Some (node + 1))
+                                (cond el.unbounded (Some node) None))))
+                    None
+              | None ↦ None
+            ]
+          | None ↦ None
+        ]
+      | None ↦ None
+    ]
+
+abbrev pub word_reaches :
+    CompiledStepPattern → List StepRow → ℕ → ℕ → ℕ → List (Map (ℕ × ℕ) ℕ) → List (Option ℕ) → ℕ → Type 0
+word_reaches c rows i wi word latest last_forbidden t =
+    (tz : ℕ) × (tz < 64) × (test_bit word tz ≡ true) × (wi * 64 + tz < c.final_node)
+    × (advance_spec c rows i (wi * 64 + tz) latest last_forbidden ≡ Some t)
+
+abbrev pub cur_reaches :
+    CompiledStepPattern → List StepRow → ℕ → List ℕ → List (Map (ℕ × ℕ) ℕ) → List (Option ℕ) → ℕ → Type 0
+cur_reaches c rows i cur latest last_forbidden t =
+    (node : ℕ) × (node < c.final_node) × (bitset_has cur node ≡ true)
+    × (advance_spec c rows i node latest last_forbidden ≡ Some t)
+
+-- ---- Step 4B: Pure bitset-free, HashMap-free declarative NFA reachability semantics ----
+
+-- Is row `q` forbidden by `forbid_mask`?
+abbrev pub row_forbids : List StepRow → ℕ → ℕ → Bool
+row_forbids rows q forbid_mask =
+    elim (get_elem? rows q) [
+        Some rq ↦ not (eqb (bit_and rq.mask forbid_mask) 0)
+      | None ↦ false
+    ]
+
+-- Pure existential across-gap back-reference condition over all prior steps `p`:
+-- there exists a feasible `p <= i - 1 - gap_min` with the same key, no forbidden row in `(p, i)`,
+-- and `i - 1 - p <= gap_max` (when bounded).
+abbrev pub across_gap_exists :
+    GapRef → List StepRow → (ℕ → ℕ → Type 0) → ℕ → Type 0
+across_gap_exists gr rows hist i =
+    (p : ℕ) × (p + 1 + gr.gap_min ≤ i)
+    × hist (p + 1) gr.gap_boundary
+    × (same_spec rows i p gr.ref_tool gr.ref_input ≡ true)
+    × ((q : ℕ) → p < q → q < i → row_forbids rows q gr.gap_forbid ≡ false)
+    × (elim gr.gap_max [ Some mx ↦ i - 1 - p ≤ mx | None ↦ ⊤ ])
+
+-- Pure declarative single-node transition relation (no bitsets, no HashMaps).
+abbrev pub pure_advance_to :
+    CompiledStepPattern → List StepRow → (ℕ → ℕ → Type 0) → ℕ → ℕ → ℕ → Type 0
+pure_advance_to c rows hist i node target =
+    elim (get_elem? c.node_info node) [
+        Some info ↦ elim (get_elem? c.els info.0) [
+            Some el ↦ elim (get_elem? rows i) [
+                Some row ↦
+                    (consumable_spec el row ≡ true)
+                    × elim info.1 [
+                        zero ↦
+                            (1 ≤ el.cap)
+                            × (target ≡ el.base + 1)
+                            × elim el.back_ref [
+                                BackRef.None ↦ ⊤
+                              | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+                              | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                                    Some gr ↦ across_gap_exists gr rows hist i
+                                  | None ↦ ⊥
+                                ]
+                            ]
+                      | suc k' ↦
+                            (((el.rep_tool || el.rep_input) ≡ true) →
+                                (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true))
+                            × (((suc k' < el.cap) × (target ≡ node + 1))
+                                ⊎ ((el.cap ≤ suc k') × (el.unbounded ≡ true) × (target ≡ node)))
+                    ]
+              | None ↦ ⊥
+            ]
+          | None ↦ ⊥
+        ]
+      | None ↦ ⊥
+    ]
+
+-- Declarative NFA reachability history up to prefix length `t`, by structural recursion on `t`.
+-- `nfa_hist c rows t s node` holds iff `s <= t` and `node` is reachable after `rows[..s]`.
+abbrev pub nfa_hist : CompiledStepPattern → List StepRow → ℕ → ℕ → ℕ → Type 0
+nfa_hist c _ zero s node =
+    elim s [
+        zero ↦ close_up_to c (λ n. n ≡ 0) (length c.els) node
+      | suc _ ↦ ⊥
+    ]
+nfa_hist c rows (suc i) s node =
+    let prev = nfa_hist c rows i in
+    let step_to : ℕ → Type 0 =
+        λ t. (src : ℕ) × (src < c.final_node) × prev i src × pure_advance_to c rows prev i src t in
+    let next_set = close_up_to c step_to (length c.els) in
+    cond (ltb s (suc i))
+        (prev s node)
+        (cond (eqb s (suc i)) (next_set node) ⊥)
+
+-- Declarative reachability of `node` after consuming `rows[..t]`.
+abbrev pub nfa_reach : CompiledStepPattern → List StepRow → ℕ → ℕ → Type 0
+nfa_reach c rows t node = nfa_hist c rows t t node
+
+-- Exact invariants linking `feasible`, `last_forbidden`, and `latest` (HashMap) to `nfa_hist`.
+abbrev pub feasible_exact : CompiledStepPattern → List StepRow → ℕ → List (List Bool) → Type 0
+feasible_exact c rows i feasible =
+    (r : ℕ) → (gr : GapRef) → (frow : List Bool) →
+    get_elem? c.gap_refs r ≡ Some gr →
+    get_elem? feasible r ≡ Some frow →
+    (p : ℕ) → p < i →
+    (get_or frow p false ≡ true) ↔ nfa_hist c rows i (p + 1) gr.gap_boundary
+
+abbrev pub last_forbid_exact : CompiledStepPattern → List StepRow → ℕ → List (Option ℕ) → Type 0
+last_forbid_exact c rows i last_forbidden =
+    (r : ℕ) → (gr : GapRef) → (lf : Option ℕ) →
+    get_elem? c.gap_refs r ≡ Some gr →
+    get_elem? last_forbidden r ≡ Some lf →
+    elim lf [
+        None ↦ (q : ℕ) → q < i → row_forbids rows q gr.gap_forbid ≡ false
+      | Some f ↦
+            (f < i)
+            × (row_forbids rows f gr.gap_forbid ≡ true)
+            × ((q : ℕ) → f < q → q < i → row_forbids rows q gr.gap_forbid ≡ false)
+    ]
+
+-- A position `p` is an eligible across-gap target for `(gr, key)` at step `i`.
+abbrev pub eligible_target :
+    CompiledStepPattern → List StepRow → GapRef → ℕ → (ℕ × ℕ) → ℕ → Type 0
+eligible_target c rows gr i key p =
+    (p + 1 + gr.gap_min ≤ i)
+    × nfa_hist c rows i (p + 1) gr.gap_boundary
+    × elim (get_elem? rows p) [
+        Some rp ↦ key_spec rp gr.ref_tool gr.ref_input ≡ Some key
+      | None ↦ ⊥
+    ]
+
+-- `latest[r]` stores the MAXIMUM eligible position `p` for every key `key` (or `None` if none exists).
+abbrev pub latest_exact : CompiledStepPattern → List StepRow → ℕ → List (Map (ℕ × ℕ) ℕ) → Type 0
+latest_exact c rows i latest =
+    (r : ℕ) → (gr : GapRef) → (lat : Map (ℕ × ℕ) ℕ) →
+    get_elem? c.gap_refs r ≡ Some gr →
+    get_elem? latest r ≡ Some lat →
+    (key : ℕ × ℕ) →
+    elim (lookup lat (pair_eq key)) [
+        None ↦ (p : ℕ) → eligible_target c rows gr i key p → ⊥
+      | Some p ↦
+            eligible_target c rows gr i key p
+            × ((p2 : ℕ) → eligible_target c rows gr i key p2 → p2 ≤ p)
+    ]

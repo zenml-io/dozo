@@ -1,21 +1,97 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, bit_and, bit_or, eqb, false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌++◌,
-    ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌≡◌, ◌≤◌, ◌⊎◌
-from Rattle.step_pattern.crate.needs use assign_nodes-loop-x-preserved-goal
+    Bool, List, None, Option, Some, bit_and, bit_or, cond, eqb, false, inl, inr, leb, length, ltb,
+    not, refl, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌↔◌, ◌⊎◌
+from Rattle.step_pattern.crate.needs use
+    assign_nodes-loop-x-preserved-goal,
+    impl-CompiledStepPattern-close-loop-x-preserved-goal,
+    impl-CompiledStepPattern-simulate-loop-i-preserved-goal,
+    impl-CompiledStepPattern-simulate-loop-init_r-init-goal,
+    impl-CompiledStepPattern-simulate-returns-then-bit-clause-exact-goal,
+    impl-CompiledStepPattern-simulate-returns-then-not-any-clause-exact-goal,
+    impl-CompiledStepPattern-simulate-update_feasible-requires-clause-next_exact-goal,
+    impl-CompiledStepPattern-step_all_words-loop-wi-preserved-goal,
+    impl-CompiledStepPattern-step_word-loop-bits-preserved-goal,
+    impl-CompiledStepPattern-step_word-returns-clause-exact_any-goal,
+    impl-CompiledStepPattern-update_feasible-loop-ur-preserved-goal,
+    impl-CompiledStepPattern-update_latest-loop-r-preserved-goal
+from Rattle.step_pattern.specs use
+    across_gap_exists, across_gap_ok, advance_spec, bitset_has, close_up_to, consumable_spec,
+    cur_reaches, el_done_prop, eligible_target, is_trailing_gap_shape, key_spec, last_forbid_exact,
+    latest_exact, next_boundary, nfa_hist, nfa_reach, pair_eq, pure_advance_to, row_forbids,
+    same_spec, valid_compiled
+from Rattle.step_pattern.types use BackRef, CompiledStepPattern, El, GapRef, StepRow
+from Rattle.std.specs.Collections.Hashed use Assigns, Map, lookup
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
 from Rattle.core.specs.Lemmas.Unsafe.Elements use
     at_back, at_bound, at_front, at_set, at_set_other, at_set_same, has_some
+from Rattle.std.specs.Lemmas.Hashed use same_value
 from Rattle.std.specs.Lemmas.Lookups use with_maps
-from native.Bits use bit_and-le_right, bit_and-two-pow, digit_laws, test_bit, two-pow-pos
-from native.List use elements, lengths
+from native.Bits use
+    bit_and-le_right, bit_and-two-pow, digit_laws, test_bit, test_bit-mod-two-pow, test_bit-suc,
+    test_bit-zero, test_bit_def, two-pow-pos, zero-test_bit
+from native.List use elements, get_elem?, get_or, lengths
 from std.List use append-nil, append_assoc
+from std.Path use sym
 
 -- Brian Kernighan bit clear strictly decreases any non-zero integer.
 pub clear_lowest_lt : (n : ℕ) → 0 < n → bit_and n (n - 1) < n
 clear_lowest_lt n h = omega (bit_and-le_right n (n - 1))
+
+-- Helper by induction on `tz` (uses only `/ 2` and `% 2`, no symbolic division).
+pub clear_lowest_by_bits :
+    (tz n j : ℕ) → 0 < n → test_bit n tz ≡ true → ((k : ℕ) → k < tz → test_bit n k ≡ false) →
+    test_bit (bit_and n (n - 1)) j ≡ (not (eqb j tz) && test_bit n j)
+clear_lowest_by_bits zero n zero pos low_one _ =
+    let odd : n % 2 ≡ 1 = grind (test_bit-zero n, low_one) in
+    let prev_even : (n - 1) % 2 ≡ 0 = omega (pos, odd) in
+    let prev_zero : test_bit (n - 1) 0 ≡ false = grind (test_bit-zero (n - 1), prev_even) in
+    grind (digit_laws, prev_zero)
+clear_lowest_by_bits zero n (suc j) pos low_one _ =
+    let odd : n % 2 ≡ 1 = grind (test_bit-zero n, low_one) in
+    let half_eq : (n - 1) / 2 ≡ n / 2 = omega (pos, odd) in
+    let t_eq : test_bit (n - 1) (suc j) ≡ test_bit n (suc j) =
+        grind (test_bit-suc (n - 1) j, test_bit-suc n j, half_eq) in
+    grind (digit_laws, t_eq)
+clear_lowest_by_bits (suc tz) n zero _ _ below =
+    let b0 : test_bit n 0 ≡ false = below 0 omega in
+    grind (digit_laws, b0)
+clear_lowest_by_bits (suc tz) n (suc j) pos low_one below =
+    let b0 : test_bit n 0 ≡ false = below 0 omega in
+    let even : n % 2 ≡ 0 = grind (test_bit-zero n, b0) in
+    let m_pos : 0 < n / 2 = omega (pos, even) in
+    let prev_half : (n - 1) / 2 ≡ n / 2 - 1 = omega (pos, even) in
+    let m_one : test_bit (n / 2) tz ≡ true = grind (test_bit-suc n tz, low_one) in
+    let m_below : (k : ℕ) → k < tz → test_bit (n / 2) k ≡ false =
+        λ k lt. grind (test_bit-suc n k, below (suc k) omega) in
+    let ih = clear_lowest_by_bits tz (n / 2) j m_pos m_one m_below in
+    grind (digit_laws, test_bit-suc n j, test_bit-suc (n - 1) j, prev_half, ih)
+
+-- Brian Kernighan exactness from `TrailingZeros` facts.
+pub clear_lowest_bit_at :
+    (n tz j : ℕ) → 0 < n → n % 2 ^ tz ≡ 0 → n / 2 ^ tz % 2 ≡ 1 →
+    test_bit (bit_and n (n - 1)) j ≡ (not (eqb j tz) && test_bit n j)
+clear_lowest_bit_at n tz j pos z odd =
+    let low_one : test_bit n tz ≡ true = grind (test_bit_def n tz, odd) in
+    let below : (k : ℕ) → k < tz → test_bit n k ≡ false =
+        λ k lt.
+            let m0 : test_bit (n % 2 ^ tz) k ≡ false = grind (z, zero-test_bit k) in
+            grind (test_bit-mod-two-pow tz n k, m0, lt) in
+    clear_lowest_by_bits tz n j pos low_one below
+
+pub el_done_map :
+    (P Q : ℕ → Type 0) (el : El) (final : ℕ) →
+    el.base + el.cap < final →
+    ((n : ℕ) → n ≤ final → P n → Q n) →
+    el_done_prop P el → el_done_prop Q el
+el_done_map P Q el final bound f h =
+    elim h [
+        inl base ↦ inl (base.0, f el.base omega base.1)
+      | inr rep ↦ inr (rep.0, rep.1, rep.2, rep.3, f (el.base + rep.0) omega rep.4)
+    ]
 
 pub ruleset default_tactic = (
     auto,
@@ -35,27 +111,1783 @@ pub ruleset default_tactic = (
     digit_laws,
     bit_and-two-pow,
     two-pow-pos,
+    zero-test_bit,
     append-nil,
     append_assoc,
-    clear_lowest_lt
+    clear_lowest_lt,
+    clear_lowest_bit_at
 )
 
 pub assign_nodes-loop-x-preserved {𝓁} : assign_nodes-loop-x-preserved-goal {𝓁}
 assign_nodes-loop-x-preserved known =
+    ( ( grind default_tactic
+      , grind default_tactic
+      , grind default_tactic
+      , grind default_tactic
+      , grind default_tactic
+      , λ node info at_node.
+          let split : (node < known.loop-x.next_base) ⊎ (known.loop-x.next_base ≤ node) = omega in
+          elim split [
+              inl lt ↦
+                  let kept = known.push_el_nodes.ensures.old_kept node in
+                  let prev = known.loop-x.invariant.0.5 node info in
+                  grind (default_tactic, kept, prev)
+            | inr ge ↦
+                  let entry = known.push_el_nodes.ensures.new_entries (node - known.loop-x.next_base) in
+                  grind (default_tactic, entry)
+          ]
+      )
+    , grind default_tactic
+    )
+
+pub impl-CompiledStepPattern-close-loop-x-preserved {𝓁} :
+    impl-CompiledStepPattern-close-loop-x-preserved-goal {𝓁}
+impl-CompiledStepPattern-close-loop-x-preserved known =
+    let next_x : known.x.result ≡ suc known.loop-x.x = omega in
+    let el_val = known.element-value.value in
+    let el_valid = known.requires.valid.3 known.loop-x.x el_val in
+    let el_bound : el_val.base + el_val.cap < known.args.self.now.final_node = grind (default_tactic, el_valid) in
+    ( grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , λ node node_le.
+        rw next_x (
+            elim known.if-el_is_done.branch [
+                inl done_w ↦
+                    let next_eq : done_w.if-x-len.next ≡ (elim (get_elem? known.args.self.now.els (known.loop-x.x + 1)) [ Some ne ↦ ne.base | None ↦ known.args.self.now.final_node ]) =
+                        elim done_w.if-x-len.branch [
+                            inl lt ↦ grind default_tactic
+                          | inr ge ↦ grind default_tactic
+                        ] in
+                    let done_p = el_done_map
+                        (λ n. bitset_has known.loop-x.set n ≡ true)
+                        (close_up_to known.args.self.now (λ n. bitset_has known.args.set.old n ≡ true) known.loop-x.x)
+                        el_val known.args.self.now.final_node el_bound
+                        (λ n le h. (known.loop-x.invariant.3 n le).0 h)
+                        (known.el_is_done.ensures.value.0 done_w.if-el_is_done.is) in
+                    ( λ has_new.
+                        let cases : (node ≡ done_w.if-x-len.next) ⊎ (node ≢ done_w.if-x-len.next) = omega in
+                        elim cases [
+                            inl eq ↦ inr (grind (default_tactic, eq, next_eq, done_p))
+                          | inr ne ↦ inl ((known.loop-x.invariant.3 node node_le).0 (grind (default_tactic, ne, has_new)))
+                        ]
+                    , λ cl.
+                        elim cl [
+                            inl old_cl ↦
+                                let has_old = (known.loop-x.invariant.3 node node_le).1 old_cl in
+                                let cases : (node ≡ done_w.if-x-len.next) ⊎ (node ≢ done_w.if-x-len.next) = omega in
+                                elim cases [
+                                    inl eq ↦ grind (default_tactic, eq)
+                                  | inr ne ↦ grind (default_tactic, ne, has_old)
+                                ]
+                          | inr step_cl ↦
+                                let eq_next : node ≡ done_w.if-x-len.next = grind (default_tactic, next_eq, step_cl) in
+                                grind (default_tactic, eq_next)
+                        ]
+                    )
+              | inr not_done_w ↦
+                    ( λ has_new. inl ((known.loop-x.invariant.3 node node_le).0 (grind (default_tactic, has_new)))
+                    , λ cl.
+                        elim cl [
+                            inl old_cl ↦
+                                let has_old = (known.loop-x.invariant.3 node node_le).1 old_cl in
+                                grind (default_tactic, has_old)
+                          | inr step_cl ↦
+                                let done_s = el_done_map
+                                    (close_up_to known.args.self.now (λ n. bitset_has known.args.set.old n ≡ true) known.loop-x.x)
+                                    (λ n. bitset_has known.loop-x.set n ≡ true)
+                                    el_val known.args.self.now.final_node el_bound
+                                    (λ n le h. (known.loop-x.invariant.3 n le).1 h)
+                                    (grind (default_tactic, step_cl)) in
+                                let tr : known.el_is_done.result ≡ true = known.el_is_done.ensures.value.1 done_s in
+                                grind (default_tactic, tr)
+                        ]
+                    )
+            ]
+        )
+    )
+
+pub impl-CompiledStepPattern-step_word-returns-clause-exact_any {𝓁} :
+    impl-CompiledStepPattern-step_word-returns-clause-exact_any-goal {𝓁}
+impl-CompiledStepPattern-step_word-returns-clause-exact_any known =
+    ( λ is_t.
+        let w = known.loop-bits.invariant.4.0 is_t in
+        (w.0, (w.1, w.2, w.3, w.5, w.6))
+    , λ w.
+        let b0 : test_bit known.loop-bits.bits w.1.0 ≡ false = grind default_tactic in
+        known.loop-bits.invariant.4.1 (w.0, w.1.0, w.1.1, w.1.2, b0, w.1.3, w.1.4)
+    )
+
+pub impl-CompiledStepPattern-step_word-loop-bits-preserved {𝓁} :
+    impl-CompiledStepPattern-step_word-loop-bits-preserved-goal {𝓁}
+impl-CompiledStepPattern-step_word-loop-bits-preserved known =
+    let tz = known.trailing_zeros.result in
+    let low_facts = known.trailing_zeros.ensures.value.below_one omega in
+    let bk : (j : ℕ) → test_bit known.bits.result j ≡ (not (eqb j tz) && test_bit known.loop-bits.bits j) =
+        λ j. grind (clear_lowest_bit_at known.loop-bits.bits tz j omega known.trailing_zeros.ensures.value.zeros low_facts.1, known.bits.is, known.tz.is) in
+    let tz_in_bits : test_bit known.loop-bits.bits tz ≡ true =
+        grind (test_bit_def known.loop-bits.bits tz, low_facts.1, known.tz.is) in
+    let tz_in_word : test_bit known.args.word tz ≡ true =
+        known.loop-bits.invariant.2 tz tz_in_bits in
+    let tz_cleared : test_bit known.bits.result tz ≡ false =
+        grind (bk tz) in
+    ( grind default_tactic
+    , grind default_tactic
+    , λ j hj. known.loop-bits.invariant.2 j (grind (bk j, hj))
+    , λ t.
+        elim known.if-node-final_node.branch [
+            inl in_range ↦
+                elim in_range.after-match-advance_node.branch [
+                    inl hit ↦
+                        ( λ has_new.
+                            let cases : (t ≡ hit.in-Some.field-0) ⊎ (t ≢ hit.in-Some.field-0) = omega in
+                            elim cases [
+                                inl eq ↦ inr (tz, omega, tz_in_word, tz_cleared, omega, grind (default_tactic, eq))
+                              | inr ne ↦
+                                    let prev = (known.loop-bits.invariant.3 t).0 (grind (default_tactic, ne, has_new)) in
+                                    elim prev [
+                                        inl orig ↦ inl orig
+                                      | inr w ↦ inr (w.0, w.1, w.2, grind (bk w.0, w.3), w.4, w.5)
+                                    ]
+                            ]
+                        , λ rhs.
+                            elim rhs [
+                                inl orig ↦
+                                    let has_old = (known.loop-bits.invariant.3 t).1 (inl orig) in
+                                    let cases : (t ≡ hit.in-Some.field-0) ⊎ (t ≢ hit.in-Some.field-0) = omega in
+                                    elim cases [
+                                        inl eq ↦ grind (default_tactic, eq)
+                                      | inr ne ↦ grind (default_tactic, ne, has_old)
+                                    ]
+                              | inr w ↦
+                                    let cases : (w.0 ≡ tz) ⊎ (w.0 ≢ tz) = omega in
+                                    elim cases [
+                                        inl eq ↦
+                                            let teq : t ≡ hit.in-Some.field-0 = grind (default_tactic, eq, w.5) in
+                                            grind (default_tactic, teq)
+                                      | inr ne ↦
+                                            let was_clear : test_bit known.loop-bits.bits w.0 ≡ false = grind (bk w.0, ne, w.3) in
+                                            let has_old = (known.loop-bits.invariant.3 t).1 (inr (w.0, w.1, w.2, was_clear, w.4, w.5)) in
+                                            let tc : (t ≡ hit.in-Some.field-0) ⊎ (t ≢ hit.in-Some.field-0) = omega in
+                                            elim tc [
+                                                inl eq ↦ grind (default_tactic, eq)
+                                              | inr tne ↦ grind (default_tactic, tne, has_old)
+                                            ]
+                                    ]
+                            ]
+                        )
+                  | inr miss ↦
+                        ( λ has_new.
+                            let prev = (known.loop-bits.invariant.3 t).0 (grind (default_tactic, has_new)) in
+                            elim prev [
+                                inl orig ↦ inl orig
+                              | inr w ↦ inr (w.0, w.1, w.2, grind (bk w.0, w.3), w.4, w.5)
+                            ]
+                        , λ rhs.
+                            elim rhs [
+                                inl orig ↦ grind (default_tactic, (known.loop-bits.invariant.3 t).1 (inl orig))
+                              | inr w ↦
+                                    let cases : (w.0 ≡ tz) ⊎ (w.0 ≢ tz) = omega in
+                                    elim cases [
+                                        inl eq ↦ grind (default_tactic, eq, w.5)
+                                      | inr ne ↦
+                                            let was_clear : test_bit known.loop-bits.bits w.0 ≡ false = grind (bk w.0, ne, w.3) in
+                                            grind (default_tactic, (known.loop-bits.invariant.3 t).1 (inr (w.0, w.1, w.2, was_clear, w.4, w.5)))
+                                    ]
+                            ]
+                        )
+                ]
+          | inr oob ↦
+                ( λ has_new.
+                    let prev = (known.loop-bits.invariant.3 t).0 (grind (default_tactic, has_new)) in
+                    elim prev [
+                        inl orig ↦ inl orig
+                      | inr w ↦ inr (w.0, w.1, w.2, grind (bk w.0, w.3), w.4, w.5)
+                    ]
+                , λ rhs.
+                    elim rhs [
+                        inl orig ↦ grind (default_tactic, (known.loop-bits.invariant.3 t).1 (inl orig))
+                      | inr w ↦
+                            let cases : (w.0 ≡ tz) ⊎ (w.0 ≢ tz) = omega in
+                            elim cases [
+                                inl eq ↦ absurd (omega (eq, w.4))
+                              | inr ne ↦
+                                    let was_clear : test_bit known.loop-bits.bits w.0 ≡ false = grind (bk w.0, ne, w.3) in
+                                    grind (default_tactic, (known.loop-bits.invariant.3 t).1 (inr (w.0, w.1, w.2, was_clear, w.4, w.5)))
+                            ]
+                    ]
+                )
+        ]
+    , elim known.if-node-final_node.branch [
+          inl in_range ↦
+              elim in_range.after-match-advance_node.branch [
+                  inl hit ↦
+                      ( λ _. (hit.in-Some.field-0, tz, omega, tz_in_word, tz_cleared, omega, grind default_tactic)
+                      , λ _. grind default_tactic
+                      )
+                | inr miss ↦
+                      ( λ h.
+                          let w = known.loop-bits.invariant.4.0 (grind (default_tactic, h)) in
+                          (w.0, w.1, w.2, w.3, grind (bk w.1, w.4), w.5, w.6)
+                      , λ w.
+                          let cases : (w.1 ≡ tz) ⊎ (w.1 ≢ tz) = omega in
+                          elim cases [
+                              inl eq ↦ grind (default_tactic, eq, w.6)
+                            | inr ne ↦
+                                  let was_clear : test_bit known.loop-bits.bits w.1 ≡ false = grind (bk w.1, ne, w.4) in
+                                  grind (default_tactic, known.loop-bits.invariant.4.1 (w.0, w.1, w.2, w.3, was_clear, w.5, w.6))
+                          ]
+                      )
+              ]
+        | inr oob ↦
+              ( λ h.
+                  let w = known.loop-bits.invariant.4.0 (grind (default_tactic, h)) in
+                  (w.0, w.1, w.2, w.3, grind (bk w.1, w.4), w.5, w.6)
+              , λ w.
+                  let cases : (w.1 ≡ tz) ⊎ (w.1 ≢ tz) = omega in
+                  elim cases [
+                      inl eq ↦ absurd (omega (eq, w.5))
+                    | inr ne ↦
+                          let was_clear : test_bit known.loop-bits.bits w.1 ≡ false = grind (bk w.1, ne, w.4) in
+                          grind (default_tactic, known.loop-bits.invariant.4.1 (w.0, w.1, w.2, w.3, was_clear, w.5, w.6))
+                  ]
+              )
+      ]
+    )
+
+pub impl-CompiledStepPattern-step_all_words-loop-wi-preserved {𝓁} :
+    impl-CompiledStepPattern-step_all_words-loop-wi-preserved-goal {𝓁}
+impl-CompiledStepPattern-step_all_words-loop-wi-preserved known =
+    let wi = known.loop-wi.wi in
+    ( grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , λ t.
+        ( λ has_new.
+            let step = (known.step_word.ensures.exact_bits t).0 has_new in
+            elim step [
+                inl was_old ↦
+                    let w = (known.loop-wi.invariant.3 t).0 was_old in
+                    (w.0, omega, w.2, w.3, w.4)
+              | inr from_word ↦
+                    let node = wi * 64 + from_word.0 in
+                    let has_cur : bitset_has known.args.cur.now node ≡ true = grind (default_tactic, from_word.1, from_word.2) in
+                    (node, omega, from_word.3, has_cur, from_word.4)
+            ]
+        , λ w.
+            let cases : (w.0 < wi * 64) ⊎ (wi * 64 ≤ w.0) = omega in
+            elim cases [
+                inl lt ↦
+                    let was_old = (known.loop-wi.invariant.3 t).1 (w.0, lt, w.2, w.3, w.4) in
+                    (known.step_word.ensures.exact_bits t).1 (inl was_old)
+              | inr ge ↦
+                    let tz = w.0 - wi * 64 in
+                    let in_word : test_bit known.element-cur.value tz ≡ true = grind (default_tactic, ge, w.1, w.3) in
+                    let node_eq : wi * 64 + tz ≡ w.0 = omega ge in
+                    (known.step_word.ensures.exact_bits t).1 (inr (tz, omega, in_word, grind (node_eq, w.2), grind (node_eq, w.4)))
+            ]
+        )
+    , elim known.if-step_word.branch [
+          inl hit ↦
+              ( λ _.
+                  let w = known.step_word.ensures.exact_any.0 hit.if-step_word.is in
+                  let node = wi * 64 + w.1.0 in
+                  let has_cur : bitset_has known.args.cur.now node ≡ true = grind (default_tactic, w.1.1, w.1.2) in
+                  (w.0, node, omega, w.1.3, has_cur, w.1.4)
+              , λ _. grind default_tactic
+              )
+        | inr miss ↦
+              ( λ h.
+                  let w = known.loop-wi.invariant.4.0 (grind (default_tactic, h)) in
+                  (w.0, w.1, omega, w.3, w.4, w.5)
+              , λ w.
+                  let cases : (w.1 < wi * 64) ⊎ (wi * 64 ≤ w.1) = omega in
+                  elim cases [
+                      inl lt ↦ grind (default_tactic, known.loop-wi.invariant.4.1 (w.0, w.1, lt, w.3, w.4, w.5))
+                    | inr ge ↦
+                          let tz = w.1 - wi * 64 in
+                          let in_word : test_bit known.element-cur.value tz ≡ true = grind (default_tactic, ge, w.2, w.4) in
+                          let node_eq : wi * 64 + tz ≡ w.1 = omega ge in
+                          let tr : known.step_word.result ≡ true =
+                              known.step_word.ensures.exact_any.1 (w.0, (tz, omega, in_word, grind (node_eq, w.3), grind (node_eq, w.5))) in
+                          grind (default_tactic, tr)
+                  ]
+              )
+      ]
+    )
+
+
+-- ---- Step 4B: End-to-end equivalence between `simulate` and declarative `nfa_reach` ----
+
+pub nfa_hist_step_lt :
+    (c : CompiledStepPattern) (rows : List StepRow) (i s node : ℕ) → s ≤ i →
+    nfa_hist c rows (suc i) s node ↔ nfa_hist c rows i s node
+nfa_hist_step_lt c rows i s node le =
+    let lt_true : ltb s (suc i) ≡ true = grind le in
+    ( λ h. go (ltb s (suc i)) lt_true h
+    , λ h. rw lt_true h
+    )
+  where
+    go : (b : Bool) → b ≡ true →
+        cond b (nfa_hist c rows i s node)
+            (cond (eqb s (suc i))
+                (close_up_to c (λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows i i src × pure_advance_to c rows (nfa_hist c rows i) i src t) (length c.els) node)
+                ⊥) →
+        nfa_hist c rows i s node
+    go true _ h = h
+    go false eq _ = absurd (grind eq)
+
+pub nfa_reach_suc_iff :
+    (c : CompiledStepPattern) (rows : List StepRow) (i node : ℕ) →
+    nfa_reach c rows (suc i) node
+    ↔ close_up_to c (λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows i i src × pure_advance_to c rows (nfa_hist c rows i) i src t) (length c.els) node
+nfa_reach_suc_iff c rows i node =
+    let f_lt : ltb (suc i) (suc i) ≡ false = grind in
+    let t_eq : eqb (suc i) (suc i) ≡ true = grind in
+    ( λ h. go (ltb (suc i) (suc i)) (eqb (suc i) (suc i)) f_lt t_eq h
+    , λ h. rw (f_lt, t_eq) h
+    )
+  where
+    go : (b1 b2 : Bool) → b1 ≡ false → b2 ≡ true →
+        cond b1 (nfa_hist c rows i (suc i) node)
+            (cond b2
+                (close_up_to c (λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows i i src × pure_advance_to c rows (nfa_hist c rows i) i src t) (length c.els) node)
+                ⊥) →
+        close_up_to c (λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows i i src × pure_advance_to c rows (nfa_hist c rows i) i src t) (length c.els) node
+    go false true _ _ h = h
+    go true _ eq _ _ = absurd (grind eq)
+    go false false _ eq _ = absurd (grind eq)
+
+pub el_done_mono :
+    (P Q : ℕ → Type 0) (el : El) →
+    ((n : ℕ) → P n → Q n) →
+    el_done_prop P el → el_done_prop Q el
+el_done_mono P Q el f h =
+    elim h [
+        inl base ↦ inl (base.0, f el.base base.1)
+      | inr rep ↦ inr (rep.0, rep.1, rep.2, rep.3, f (el.base + rep.0) rep.4)
+    ]
+
+pub close_up_to_mono :
+    (c : CompiledStepPattern) (P Q : ℕ → Type 0) (x node : ℕ) →
+    ((n : ℕ) → P n → Q n) →
+    close_up_to c P x node → close_up_to c Q x node
+close_up_to_mono _ _ _ zero node f h = f node h
+close_up_to_mono c P Q (suc x) node f h =
+    elim h [
+        inl prev ↦ inl (close_up_to_mono c P Q x node f prev)
+      | inr step ↦ inr (go (get_elem? c.els x) (λ n hn. close_up_to_mono c P Q x n f hn) step)
+    ]
+  where
+    go : (opt : Option El) →
+        ((n : ℕ) → close_up_to c P x n → close_up_to c Q x n) →
+        elim opt [ Some el ↦ (node ≡ next_boundary c.els c.final_node x) × el_done_prop (close_up_to c P x) el | None ↦ ⊥ ] →
+        elim opt [ Some el ↦ (node ≡ next_boundary c.els c.final_node x) × el_done_prop (close_up_to c Q x) el | None ↦ ⊥ ]
+    go None _ b = absurd b
+    go (Some el) ih s = (s.0, el_done_mono (close_up_to c P x) (close_up_to c Q x) el ih s.1)
+
+pub close_up_to_base :
+    (c : CompiledStepPattern) (P : ℕ → Type 0) (x node : ℕ) →
+    P node → close_up_to c P x node
+close_up_to_base _ _ zero _ h = h
+close_up_to_base c P (suc x) node h = inl (close_up_to_base c P x node h)
+
+pub close_up_to_empty :
+    (c : CompiledStepPattern) (P : ℕ → Type 0) (x node : ℕ) →
+    ((n : ℕ) → P n → ⊥) → close_up_to c P x node → ⊥
+close_up_to_empty _ _ zero node emp h = emp node h
+close_up_to_empty c P (suc x) node emp h =
+    elim h [
+        inl prev ↦ close_up_to_empty c P x node emp prev
+      | inr step ↦ go (get_elem? c.els x) (λ n hn. close_up_to_empty c P x n emp hn) step
+    ]
+  where
+    go : (opt : Option El) →
+        ((n : ℕ) → close_up_to c P x n → ⊥) →
+        elim opt [ Some el ↦ (node ≡ next_boundary c.els c.final_node x) × el_done_prop (close_up_to c P x) el | None ↦ ⊥ ] → ⊥
+    go None _ b = b
+    go (Some el) ih s =
+        elim s.1 [
+            inl base ↦ ih el.base base.1
+          | inr rep ↦ ih (el.base + rep.0) rep.4
+        ]
+
+pub pair_eq_refl : (a : ℕ × ℕ) → pair_eq a a ≡ true
+pair_eq_refl a = grind
+
+pub pair_eq_true : (a b : ℕ × ℕ) → pair_eq a b ≡ true → a ≡ b
+pair_eq_true a b h =
+    let e0 : a.0 ≡ b.0 = grind h in
+    let e1 : a.1 ≡ b.1 = grind h in
+    grind (e0, e1)
+
+pub pair_eq_cases : (a b : ℕ × ℕ) → (a ≡ b) ⊎ (pair_eq a b ≡ false)
+pair_eq_cases a b = go (pair_eq a b) refl
+  where
+    go : (v : Bool) → pair_eq a b ≡ v → (a ≡ b) ⊎ (pair_eq a b ≡ false)
+    go true eq = inl (pair_eq_true a b eq)
+    go false eq = inr eq
+
+-- Eligible target equivalence across one step when `p + 1 + gap_min <= prev_i`.
+pub eligible_step_iff :
+    (c : CompiledStepPattern) (rows : List StepRow) (gr : GapRef) (prev_i : ℕ) (key : ℕ × ℕ) (p : ℕ) →
+    p + 1 + gr.gap_min ≤ prev_i →
+    eligible_target c rows gr (suc prev_i) key p ↔ eligible_target c rows gr prev_i key p
+eligible_step_iff c rows gr prev_i key p le =
+    let hist_iff = nfa_hist_step_lt c rows prev_i (p + 1) gr.gap_boundary omega in
+    ( λ h. (le, hist_iff.0 h.1, h.2)
+    , λ h. (omega le, hist_iff.1 h.1, h.2)
+    )
+
+-- Lifting `latest_exact` from `prev_i` to `suc prev_i` when the single newly-eligible candidate `p = prev_i - gap_min` is NOT eligible for `key`.
+pub latest_lift_unchanged :
+    (c : CompiledStepPattern) (rows : List StepRow) (gr : GapRef) (prev_i : ℕ) (lat : Map (ℕ × ℕ) ℕ) (key : ℕ × ℕ) →
+    elim (lookup lat (pair_eq key)) [
+        None ↦ (p : ℕ) → eligible_target c rows gr prev_i key p → ⊥
+      | Some p ↦
+            eligible_target c rows gr prev_i key p
+            × ((p2 : ℕ) → eligible_target c rows gr prev_i key p2 → p2 ≤ p)
+    ] →
+    ((p : ℕ) → p + 1 + gr.gap_min ≡ suc prev_i → eligible_target c rows gr (suc prev_i) key p → ⊥) →
+    elim (lookup lat (pair_eq key)) [
+        None ↦ (p : ℕ) → eligible_target c rows gr (suc prev_i) key p → ⊥
+      | Some p ↦
+            eligible_target c rows gr (suc prev_i) key p
+            × ((p2 : ℕ) → eligible_target c rows gr (suc prev_i) key p2 → p2 ≤ p)
+    ]
+latest_lift_unchanged c rows gr prev_i lat key prev_ok no_new =
+    go (lookup lat (pair_eq key)) prev_ok
+  where
+    go : (opt : Option ℕ) →
+        elim opt [
+            None ↦ (p : ℕ) → eligible_target c rows gr prev_i key p → ⊥
+          | Some p ↦
+                eligible_target c rows gr prev_i key p
+                × ((p2 : ℕ) → eligible_target c rows gr prev_i key p2 → p2 ≤ p)
+        ] →
+        elim opt [
+            None ↦ (p : ℕ) → eligible_target c rows gr (suc prev_i) key p → ⊥
+          | Some p ↦
+                eligible_target c rows gr (suc prev_i) key p
+                × ((p2 : ℕ) → eligible_target c rows gr (suc prev_i) key p2 → p2 ≤ p)
+        ]
+    go None f = λ p elig.
+        let sp : (p + 1 + gr.gap_min ≤ prev_i) ⊎ (p + 1 + gr.gap_min ≡ suc prev_i) = omega elig.0 in
+        elim sp [
+            inl le ↦ f p ((eligible_step_iff c rows gr prev_i key p le).0 elig)
+          | inr eq ↦ no_new p eq elig
+        ]
+    go (Some p) pair =
+        ( (eligible_step_iff c rows gr prev_i key p pair.0.0).1 pair.0
+        , λ p2 elig2.
+            let sp : (p2 + 1 + gr.gap_min ≤ prev_i) ⊎ (p2 + 1 + gr.gap_min ≡ suc prev_i) = omega elig2.0 in
+            elim sp [
+                inl le ↦ pair.1 p2 ((eligible_step_iff c rows gr prev_i key p2 le).0 elig2)
+              | inr eq ↦ absurd (no_new p2 eq elig2)
+            ]
+        )
+
+-- Soundness & completeness of the HashMap-based across-gap check against the pure existential over all prior steps.
+pub across_gap_latest_fwd :
+    (c : CompiledStepPattern) (rows : List StepRow) (i : ℕ) (gr : GapRef)
+    (lat : Map (ℕ × ℕ) ℕ) (lf : Option ℕ) →
+    ((key : ℕ × ℕ) →
+        elim (lookup lat (pair_eq key)) [
+            None ↦ (p : ℕ) → eligible_target c rows gr i key p → ⊥
+          | Some p ↦
+                eligible_target c rows gr i key p
+                × ((p2 : ℕ) → eligible_target c rows gr i key p2 → p2 ≤ p)
+        ]) →
+    (elim lf [
+        None ↦ (q : ℕ) → q < i → row_forbids rows q gr.gap_forbid ≡ false
+      | Some f ↦
+            (f < i)
+            × (row_forbids rows f gr.gap_forbid ≡ true)
+            × ((q : ℕ) → f < q → q < i → row_forbids rows q gr.gap_forbid ≡ false)
+    ]) →
+    across_gap_ok gr rows i lat lf ≡ true →
+    across_gap_exists gr rows (nfa_hist c rows i) i
+across_gap_latest_fwd c rows i gr lat lf lat_ex lf_ex ok =
+    go_ri (get_elem? rows i) refl ok
+  where
+    go_rp : (ri : StepRow) (key : ℕ × ℕ) (p : ℕ) (opt_rp : Option StepRow) →
+        get_elem? rows i ≡ Some ri →
+        key_spec ri gr.ref_tool gr.ref_input ≡ Some key →
+        get_elem? rows p ≡ opt_rp →
+        elim opt_rp [ Some rp ↦ key_spec rp gr.ref_tool gr.ref_input ≡ Some key | None ↦ ⊥ ] →
+        same_spec rows i p gr.ref_tool gr.ref_input ≡ true
+    go_rp _ _ _ None _ _ _ b = absurd b
+    go_rp _ key _ (Some _) eq_ri eq_k eq_rp k_rp =
+        grind (eq_ri, eq_k, eq_rp, k_rp, pair_eq_refl key)
+
+    go_lf : (p : ℕ) (lfv : Option ℕ) →
+        (elim lfv [
+            None ↦ (q : ℕ) → q < i → row_forbids rows q gr.gap_forbid ≡ false
+          | Some f ↦
+                (f < i)
+                × (row_forbids rows f gr.gap_forbid ≡ true)
+                × ((q : ℕ) → f < q → q < i → row_forbids rows q gr.gap_forbid ≡ false)
+        ]) →
+        elim lfv [ Some f ↦ leb f p | None ↦ true ] ≡ true →
+        (q : ℕ) → p < q → q < i → row_forbids rows q gr.gap_forbid ≡ false
+    go_lf _ None h _ q _ q_lt = h q q_lt
+    go_lf p (Some f) h nf q p_lt q_lt =
+        let f_le : f ≤ p = grind nf in
+        h.2 q omega q_lt
+
+    go_mx : (p : ℕ) (mxv : Option ℕ) →
+        elim mxv [ Some mx ↦ ltb p i && leb (i - 1 - p) mx | None ↦ true ] ≡ true →
+        elim mxv [ Some mx ↦ i - 1 - p ≤ mx | None ↦ ⊤ ]
+    go_mx _ None _ = tt
+    go_mx _ (Some _) h = grind h
+
+    go_lk : (ri : StepRow) (key : ℕ × ℕ) (opt_p : Option ℕ) →
+        get_elem? rows i ≡ Some ri →
+        key_spec ri gr.ref_tool gr.ref_input ≡ Some key →
+        lookup lat (pair_eq key) ≡ opt_p →
+        elim opt_p [
+            None ↦ (p : ℕ) → eligible_target c rows gr i key p → ⊥
+          | Some p ↦
+                eligible_target c rows gr i key p
+                × ((p2 : ℕ) → eligible_target c rows gr i key p2 → p2 ≤ p)
+        ] →
+        elim opt_p [
+            Some p ↦
+                (elim lf [ Some f ↦ leb f p | None ↦ true ])
+                && (elim gr.gap_max [ Some mx ↦ ltb p i && leb (i - 1 - p) mx | None ↦ true ])
+          | None ↦ false
+        ] ≡ true →
+        across_gap_exists gr rows (nfa_hist c rows i) i
+    go_lk _ _ None _ _ _ _ h = absurd (grind h)
+    go_lk ri key (Some p) eq_ri eq_k _ lex h =
+        let nf : elim lf [ Some f ↦ leb f p | None ↦ true ] ≡ true = grind h in
+        let wm : elim gr.gap_max [ Some mx ↦ ltb p i && leb (i - 1 - p) mx | None ↦ true ] ≡ true = grind h in
+        ( p
+        , lex.0.0
+        , lex.0.1
+        , go_rp ri key p (get_elem? rows p) eq_ri eq_k refl lex.0.2
+        , go_lf p lf lf_ex nf
+        , go_mx p gr.gap_max wm
+        )
+
+    go_k : (ri : StepRow) (opt_k : Option (ℕ × ℕ)) →
+        get_elem? rows i ≡ Some ri →
+        key_spec ri gr.ref_tool gr.ref_input ≡ opt_k →
+        elim opt_k [
+            Some key ↦ elim (lookup lat (pair_eq key)) [
+                Some p ↦
+                    (elim lf [ Some f ↦ leb f p | None ↦ true ])
+                    && (elim gr.gap_max [ Some mx ↦ ltb p i && leb (i - 1 - p) mx | None ↦ true ])
+              | None ↦ false
+            ]
+          | None ↦ false
+        ] ≡ true →
+        across_gap_exists gr rows (nfa_hist c rows i) i
+    go_k _ None _ _ h = absurd (grind h)
+    go_k ri (Some key) eq_ri eq_k h = go_lk ri key (lookup lat (pair_eq key)) eq_ri eq_k refl (lat_ex key) h
+
+    go_ri : (opt_ri : Option StepRow) →
+        get_elem? rows i ≡ opt_ri →
+        elim opt_ri [
+            Some ri ↦ elim (key_spec ri gr.ref_tool gr.ref_input) [
+                Some key ↦ elim (lookup lat (pair_eq key)) [
+                    Some p ↦
+                        (elim lf [ Some f ↦ leb f p | None ↦ true ])
+                        && (elim gr.gap_max [ Some mx ↦ ltb p i && leb (i - 1 - p) mx | None ↦ true ])
+                  | None ↦ false
+                ]
+              | None ↦ false
+            ]
+          | None ↦ false
+        ] ≡ true →
+        across_gap_exists gr rows (nfa_hist c rows i) i
+    go_ri None _ h = absurd (grind h)
+    go_ri (Some ri) eq_ri h = go_k ri (key_spec ri gr.ref_tool gr.ref_input) eq_ri refl h
+
+pub across_gap_latest_bwd :
+    (c : CompiledStepPattern) (rows : List StepRow) (i : ℕ) (gr : GapRef)
+    (lat : Map (ℕ × ℕ) ℕ) (lf : Option ℕ) →
+    ((key : ℕ × ℕ) →
+        elim (lookup lat (pair_eq key)) [
+            None ↦ (p : ℕ) → eligible_target c rows gr i key p → ⊥
+          | Some p ↦
+                eligible_target c rows gr i key p
+                × ((p2 : ℕ) → eligible_target c rows gr i key p2 → p2 ≤ p)
+        ]) →
+    (elim lf [
+        None ↦ (q : ℕ) → q < i → row_forbids rows q gr.gap_forbid ≡ false
+      | Some f ↦
+            (f < i)
+            × (row_forbids rows f gr.gap_forbid ≡ true)
+            × ((q : ℕ) → f < q → q < i → row_forbids rows q gr.gap_forbid ≡ false)
+    ]) →
+    across_gap_exists gr rows (nfa_hist c rows i) i →
+    across_gap_ok gr rows i lat lf ≡ true
+across_gap_latest_bwd c rows i gr lat lf lat_ex lf_ex ex =
+    go_ri (get_elem? rows i) refl ex.3
+  where
+    go_lf : (p p2 : ℕ) (lfv : Option ℕ) → p2 ≤ p →
+        ((q : ℕ) → p2 < q → q < i → row_forbids rows q gr.gap_forbid ≡ false) →
+        (elim lfv [
+            None ↦ (q : ℕ) → q < i → row_forbids rows q gr.gap_forbid ≡ false
+          | Some f ↦
+                (f < i)
+                × (row_forbids rows f gr.gap_forbid ≡ true)
+                × ((q : ℕ) → f < q → q < i → row_forbids rows q gr.gap_forbid ≡ false)
+        ]) →
+        elim lfv [ Some f ↦ leb f p | None ↦ true ] ≡ true
+    go_lf _ _ None _ _ _ = refl
+    go_lf p p2 (Some f) le nf2 lfh =
+        let sp : (f ≤ p2) ⊎ (p2 < f) = omega in
+        elim sp [
+            inl fle ↦
+                let f_le : f ≤ p = omega (fle, le) in
+                grind f_le
+          | inr flt ↦
+                let bad : row_forbids rows f gr.gap_forbid ≡ false = nf2 f flt lfh.0 in
+                absurd (grind (bad, lfh.1))
+        ]
+
+    go_mx : (p p2 : ℕ) (mxv : Option ℕ) →
+        p + 1 + gr.gap_min ≤ i → p2 ≤ p →
+        elim mxv [ Some mx ↦ i - 1 - p2 ≤ mx | None ↦ ⊤ ] →
+        elim mxv [ Some mx ↦ ltb p i && leb (i - 1 - p) mx | None ↦ true ] ≡ true
+    go_mx _ _ None _ _ _ = refl
+    go_mx p p2 (Some mx) p_bound le mx_ok =
+        let p_lt : p < i = omega p_bound in
+        let d_le : i - 1 - p ≤ mx = omega (le, mx_ok) in
+        grind (p_lt, d_le)
+
+    go_lk : (ri : StepRow) (key : ℕ × ℕ) (opt_p : Option ℕ) →
+        get_elem? rows i ≡ Some ri →
+        key_spec ri gr.ref_tool gr.ref_input ≡ Some key →
+        lookup lat (pair_eq key) ≡ opt_p →
+        eligible_target c rows gr i key ex.0 →
+        elim opt_p [
+            None ↦ (p : ℕ) → eligible_target c rows gr i key p → ⊥
+          | Some p ↦
+                eligible_target c rows gr i key p
+                × ((p2 : ℕ) → eligible_target c rows gr i key p2 → p2 ≤ p)
+        ] →
+        across_gap_ok gr rows i lat lf ≡ true
+    go_lk _ _ None _ _ _ elig2 lex = absurd (lex ex.0 elig2)
+    go_lk ri key (Some p) eq_ri eq_k eq_lk elig2 lex =
+        let p2_le : ex.0 ≤ p = lex.1 ex.0 elig2 in
+        let nf_ok = go_lf p ex.0 lf p2_le ex.4 lf_ex in
+        let mx_ok = go_mx p ex.0 gr.gap_max lex.0.0 p2_le ex.5 in
+        grind (eq_ri, eq_k, eq_lk, nf_ok, mx_ok)
+
+    go_kp : (ri rp : StepRow) (key : ℕ × ℕ) (opt_kp : Option (ℕ × ℕ)) →
+        get_elem? rows i ≡ Some ri →
+        get_elem? rows ex.0 ≡ Some rp →
+        key_spec ri gr.ref_tool gr.ref_input ≡ Some key →
+        key_spec rp gr.ref_tool gr.ref_input ≡ opt_kp →
+        elim opt_kp [ Some kb ↦ pair_eq key kb | None ↦ false ] ≡ true →
+        across_gap_ok gr rows i lat lf ≡ true
+    go_kp _ _ _ None _ _ _ _ h = absurd (grind h)
+    go_kp ri rp key (Some kb) eq_ri eq_rp eq_k eq_kp h =
+        let keq : key ≡ kb = pair_eq_true key kb h in
+        let elig2 : eligible_target c rows gr i key ex.0 =
+            (ex.1, ex.2, rw eq_rp (grind (eq_kp, keq))) in
+        go_lk ri key (lookup lat (pair_eq key)) eq_ri eq_k refl elig2 (lat_ex key)
+
+    go_ki : (ri rp : StepRow) (opt_ki : Option (ℕ × ℕ)) →
+        get_elem? rows i ≡ Some ri →
+        get_elem? rows ex.0 ≡ Some rp →
+        key_spec ri gr.ref_tool gr.ref_input ≡ opt_ki →
+        elim opt_ki [
+            Some ka ↦ elim (key_spec rp gr.ref_tool gr.ref_input) [ Some kb ↦ pair_eq ka kb | None ↦ false ]
+          | None ↦ false
+        ] ≡ true →
+        across_gap_ok gr rows i lat lf ≡ true
+    go_ki _ _ None _ _ _ h = absurd (grind h)
+    go_ki ri rp (Some ka) eq_ri eq_rp eq_ki h =
+        go_kp ri rp ka (key_spec rp gr.ref_tool gr.ref_input) eq_ri eq_rp eq_ki refl h
+
+    go_rp : (ri : StepRow) (opt_rp : Option StepRow) →
+        get_elem? rows i ≡ Some ri →
+        get_elem? rows ex.0 ≡ opt_rp →
+        elim opt_rp [
+            Some rp ↦ elim (key_spec ri gr.ref_tool gr.ref_input) [
+                Some ka ↦ elim (key_spec rp gr.ref_tool gr.ref_input) [ Some kb ↦ pair_eq ka kb | None ↦ false ]
+              | None ↦ false
+            ]
+          | None ↦ false
+        ] ≡ true →
+        across_gap_ok gr rows i lat lf ≡ true
+    go_rp _ None _ _ h = absurd (grind h)
+    go_rp ri (Some rp) eq_ri eq_rp h =
+        go_ki ri rp (key_spec ri gr.ref_tool gr.ref_input) eq_ri eq_rp refl h
+
+    go_ri : (opt_ri : Option StepRow) →
+        get_elem? rows i ≡ opt_ri →
+        elim opt_ri [
+            Some ri ↦ elim (get_elem? rows ex.0) [
+                Some rp ↦ elim (key_spec ri gr.ref_tool gr.ref_input) [
+                    Some ka ↦ elim (key_spec rp gr.ref_tool gr.ref_input) [ Some kb ↦ pair_eq ka kb | None ↦ false ]
+                  | None ↦ false
+                ]
+              | None ↦ false
+            ]
+          | None ↦ false
+        ] ≡ true →
+        across_gap_ok gr rows i lat lf ≡ true
+    go_ri None _ h = absurd (grind h)
+    go_ri (Some ri) eq_ri h = go_rp ri (get_elem? rows ex.0) eq_ri refl h
+
+-- Exact equivalence between `advance_spec` (using `latest` + `last_forbidden`) and `pure_advance_to`.
+pub advance_spec_iff :
+    (c : CompiledStepPattern) (rows : List StepRow) (i node t : ℕ)
+    (latest : List (Map (ℕ × ℕ) ℕ)) (last_forbidden : List (Option ℕ)) →
+    valid_compiled c →
+    node < c.final_node →
+    length latest ≡ length c.gap_refs →
+    length last_forbidden ≡ length c.gap_refs →
+    latest_exact c rows i latest →
+    last_forbid_exact c rows i last_forbidden →
+    (advance_spec c rows i node latest last_forbidden ≡ Some t)
+    ↔ pure_advance_to c rows (nfa_hist c rows i) i node t
+advance_spec_iff c rows i node t latest last_forbidden vc node_lt lat_len lf_len lat_ex lf_ex =
+    go_info (get_elem? c.node_info node) refl
+  where
+    go_gap : (el : El) (row : StepRow) (r_idx : ℕ) →
+        r_idx < length c.gap_refs →
+        (cond (consumable_spec el row)
+            (cond (leb 1 el.cap && elim (get_elem? c.gap_refs r_idx) [
+                Some gr ↦ elim (get_elem? latest r_idx) [
+                    Some lat ↦ elim (get_elem? last_forbidden r_idx) [
+                        Some lf ↦ across_gap_ok gr rows i lat lf
+                      | None ↦ false
+                    ]
+                  | None ↦ false
+                ]
+              | None ↦ false
+            ]) (Some (el.base + 1)) None) None ≡ Some t)
+        ↔ ((consumable_spec el row ≡ true) × (1 ≤ el.cap) × (t ≡ el.base + 1)
+            × elim (get_elem? c.gap_refs r_idx) [
+                Some gr ↦ across_gap_exists gr rows (nfa_hist c rows i) i
+              | None ↦ ⊥
+            ])
+    go_gap el row r_idx r_lt = go_gr (get_elem? c.gap_refs r_idx) refl
+      where
+        go_lf_e : (gr : GapRef) (lat : Map (ℕ × ℕ) ℕ) (opt_lf : Option (Option ℕ)) →
+            get_elem? c.gap_refs r_idx ≡ Some gr →
+            get_elem? latest r_idx ≡ Some lat →
+            get_elem? last_forbidden r_idx ≡ opt_lf →
+            (cond (consumable_spec el row)
+                (cond (leb 1 el.cap && elim opt_lf [
+                    Some lf ↦ across_gap_ok gr rows i lat lf
+                  | None ↦ false
+                ]) (Some (el.base + 1)) None) None ≡ Some t)
+            ↔ ((consumable_spec el row ≡ true) × (1 ≤ el.cap) × (t ≡ el.base + 1)
+                × across_gap_exists gr rows (nfa_hist c rows i) i)
+        go_lf_e _ _ None _ _ eq_lf = absurd (grind (default_tactic, lf_len, r_lt, eq_lf))
+        go_lf_e gr lat (Some lf) eq_gr eq_lat eq_lf =
+            let lex = lat_ex r_idx gr lat eq_gr eq_lat in
+            let lfx = lf_ex r_idx gr lf eq_gr eq_lf in
+            ( λ h.
+                let ag_ok : across_gap_ok gr rows i lat lf ≡ true = grind h in
+                (grind h, grind h, grind h, across_gap_latest_fwd c rows i gr lat lf lex lfx ag_ok)
+            , λ h.
+                let ag_ok : across_gap_ok gr rows i lat lf ≡ true = across_gap_latest_bwd c rows i gr lat lf lex lfx h.3 in
+                grind (h.0, h.1, h.2, ag_ok)
+            )
+
+        go_lat_e : (gr : GapRef) (opt_lat : Option (Map (ℕ × ℕ) ℕ)) →
+            get_elem? c.gap_refs r_idx ≡ Some gr →
+            get_elem? latest r_idx ≡ opt_lat →
+            (cond (consumable_spec el row)
+                (cond (leb 1 el.cap && elim opt_lat [
+                    Some lat ↦ elim (get_elem? last_forbidden r_idx) [
+                        Some lf ↦ across_gap_ok gr rows i lat lf
+                      | None ↦ false
+                    ]
+                  | None ↦ false
+                ]) (Some (el.base + 1)) None) None ≡ Some t)
+            ↔ ((consumable_spec el row ≡ true) × (1 ≤ el.cap) × (t ≡ el.base + 1)
+                × across_gap_exists gr rows (nfa_hist c rows i) i)
+        go_lat_e _ None _ eq_lat = absurd (grind (default_tactic, lat_len, r_lt, eq_lat))
+        go_lat_e gr (Some lat) eq_gr eq_lat = go_lf_e gr lat (get_elem? last_forbidden r_idx) eq_gr eq_lat refl
+
+        go_gr : (opt_gr : Option GapRef) → get_elem? c.gap_refs r_idx ≡ opt_gr →
+            (cond (consumable_spec el row)
+                (cond (leb 1 el.cap && elim opt_gr [
+                    Some gr ↦ elim (get_elem? latest r_idx) [
+                        Some lat ↦ elim (get_elem? last_forbidden r_idx) [
+                            Some lf ↦ across_gap_ok gr rows i lat lf
+                          | None ↦ false
+                        ]
+                      | None ↦ false
+                    ]
+                  | None ↦ false
+                ]) (Some (el.base + 1)) None) None ≡ Some t)
+            ↔ ((consumable_spec el row ≡ true) × (1 ≤ el.cap) × (t ≡ el.base + 1)
+                × elim opt_gr [
+                    Some gr ↦ across_gap_exists gr rows (nfa_hist c rows i) i
+                  | None ↦ ⊥
+                ])
+        go_gr None eq_gr = absurd (grind (default_tactic, r_lt, eq_gr))
+        go_gr (Some gr) eq_gr = go_lat_e gr (get_elem? latest r_idx) eq_gr refl
+
+    go_br : (x : ℕ) (el : El) (row : StepRow) (br : BackRef) →
+        get_elem? c.els x ≡ Some el →
+        el.back_ref ≡ br →
+        (cond (consumable_spec el row)
+            (cond (leb 1 el.cap && elim br [
+                BackRef.None ↦ true
+              | BackRef.Adjacent ↦ leb 1 i && same_spec rows i (i - 1) el.ref_tool el.ref_input
+              | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                    Some gr ↦ elim (get_elem? latest r_idx) [
+                        Some lat ↦ elim (get_elem? last_forbidden r_idx) [
+                            Some lf ↦ across_gap_ok gr rows i lat lf
+                          | None ↦ false
+                        ]
+                      | None ↦ false
+                    ]
+                  | None ↦ false
+                ]
+            ]) (Some (el.base + 1)) None) None ≡ Some t)
+        ↔ ((consumable_spec el row ≡ true) × (1 ≤ el.cap) × (t ≡ el.base + 1)
+            × elim br [
+                BackRef.None ↦ ⊤
+              | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+              | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                    Some gr ↦ across_gap_exists gr rows (nfa_hist c rows i) i
+                  | None ↦ ⊥
+                ]
+            ])
+    go_br _ _ _ BackRef.None _ _ = (λ h. (grind h, grind h, grind h, tt), λ h. grind (h.0, h.1, h.2))
+    go_br _ _ _ BackRef.Adjacent _ _ =
+        ( λ h. (grind h, grind h, grind h, (grind h, grind h))
+        , λ h. grind (h.0, h.1, h.2, h.3.0, h.3.1)
+        )
+    go_br x el row (BackRef.AcrossGap r_idx) eq_el eq_br =
+        let el_v = vc.3 x el eq_el in
+        let r_lt : r_idx < length c.gap_refs = grind (el_v, eq_br) in
+        go_gap el row r_idx r_lt
+
+    go_k : (x : ℕ) (el : El) (row : StepRow) (k : ℕ) →
+        get_elem? c.els x ≡ Some el →
+        (cond (consumable_spec el row)
+            (cond (eqb k 0)
+                (cond (leb 1 el.cap && elim el.back_ref [
+                    BackRef.None ↦ true
+                  | BackRef.Adjacent ↦ leb 1 i && same_spec rows i (i - 1) el.ref_tool el.ref_input
+                  | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                        Some gr ↦ elim (get_elem? latest r_idx) [
+                            Some lat ↦ elim (get_elem? last_forbidden r_idx) [
+                                Some lf ↦ across_gap_ok gr rows i lat lf
+                              | None ↦ false
+                            ]
+                          | None ↦ false
+                        ]
+                      | None ↦ false
+                    ]
+                ]) (Some (el.base + 1)) None)
+                (cond ((el.rep_tool || el.rep_input)
+                       && not (leb 1 i && same_spec rows i (i - 1) el.rep_tool el.rep_input))
+                    None
+                    (cond (ltb k el.cap)
+                        (Some (node + 1))
+                        (cond el.unbounded (Some node) None))))
+            None ≡ Some t)
+        ↔ ((consumable_spec el row ≡ true)
+            × elim k [
+                zero ↦
+                    (1 ≤ el.cap) × (t ≡ el.base + 1)
+                    × elim el.back_ref [
+                        BackRef.None ↦ ⊤
+                      | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+                      | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                            Some gr ↦ across_gap_exists gr rows (nfa_hist c rows i) i
+                          | None ↦ ⊥
+                        ]
+                    ]
+              | suc k' ↦
+                    (((el.rep_tool || el.rep_input) ≡ true) →
+                        (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true))
+                    × (((suc k' < el.cap) × (t ≡ node + 1))
+                        ⊎ ((el.cap ≤ suc k') × (el.unbounded ≡ true) × (t ≡ node)))
+            ])
+    go_k x el row zero eq_el =
+        let r = go_br x el row el.back_ref eq_el refl in
+        ( λ h. let w = r.0 h in (w.0, (w.1, w.2, w.3))
+        , λ h. r.1 (h.0, h.1.0, h.1.1, h.1.2)
+        )
+    go_k _ el row (suc k') _ =
+        ( λ h.
+            let cons_ok : consumable_spec el row ≡ true = grind h in
+            let rep_ok : ((el.rep_tool || el.rep_input) ≡ true) → (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true) =
+                λ rt. (grind (h, rt), grind (h, rt)) in
+            let sp : (suc k' < el.cap) ⊎ (el.cap ≤ suc k') = omega in
+            ( cons_ok
+            , ( rep_ok
+              , elim sp [
+                    inl lt ↦ inl (lt, grind (h, lt))
+                  | inr ge ↦ inr (ge, grind (h, ge), grind (h, ge))
+                ]
+              )
+            )
+        , λ h.
+            let rep_f : ((el.rep_tool || el.rep_input) && not (leb 1 i && same_spec rows i (i - 1) el.rep_tool el.rep_input)) ≡ false =
+                elim (el.rep_tool || el.rep_input) as (λ b. (b ≡ true → (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true)) → (b && not (leb 1 i && same_spec rows i (i - 1) el.rep_tool el.rep_input)) ≡ false) [
+                    true ↦ λ f. let r = f refl in grind (r.0, r.1)
+                  | false ↦ λ _. refl
+                ] h.1.0 in
+            elim h.1.1 [
+                inl lt_c ↦ grind (h.0, rep_f, lt_c.0, lt_c.1)
+              | inr ge_c ↦ grind (h.0, rep_f, ge_c.0, ge_c.1, ge_c.2)
+            ]
+        )
+
+    go_row : (x k : ℕ) (el : El) (opt_row : Option StepRow) →
+        get_elem? c.els x ≡ Some el →
+        (elim opt_row [
+            Some row ↦ cond (consumable_spec el row)
+                (cond (eqb k 0)
+                    (cond (leb 1 el.cap && elim el.back_ref [
+                        BackRef.None ↦ true
+                      | BackRef.Adjacent ↦ leb 1 i && same_spec rows i (i - 1) el.ref_tool el.ref_input
+                      | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                            Some gr ↦ elim (get_elem? latest r_idx) [
+                                Some lat ↦ elim (get_elem? last_forbidden r_idx) [
+                                    Some lf ↦ across_gap_ok gr rows i lat lf
+                                  | None ↦ false
+                                ]
+                              | None ↦ false
+                            ]
+                          | None ↦ false
+                        ]
+                    ]) (Some (el.base + 1)) None)
+                    (cond ((el.rep_tool || el.rep_input)
+                           && not (leb 1 i && same_spec rows i (i - 1) el.rep_tool el.rep_input))
+                        None
+                        (cond (ltb k el.cap)
+                            (Some (node + 1))
+                            (cond el.unbounded (Some node) None))))
+                None
+          | None ↦ None
+        ] ≡ Some t)
+        ↔ elim opt_row [
+            Some row ↦
+                (consumable_spec el row ≡ true)
+                × elim k [
+                    zero ↦
+                        (1 ≤ el.cap) × (t ≡ el.base + 1)
+                        × elim el.back_ref [
+                            BackRef.None ↦ ⊤
+                          | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+                          | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                                Some gr ↦ across_gap_exists gr rows (nfa_hist c rows i) i
+                              | None ↦ ⊥
+                            ]
+                        ]
+                  | suc k' ↦
+                        (((el.rep_tool || el.rep_input) ≡ true) →
+                            (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true))
+                        × (((suc k' < el.cap) × (t ≡ node + 1))
+                            ⊎ ((el.cap ≤ suc k') × (el.unbounded ≡ true) × (t ≡ node)))
+                ]
+          | None ↦ ⊥
+        ]
+    go_row _ _ _ None _ = (λ h. absurd (grind h), λ b. absurd b)
+    go_row x k el (Some row) eq_el = go_k x el row k eq_el
+
+    go_el : (info : ℕ × ℕ) (opt_el : Option El) →
+        get_elem? c.node_info node ≡ Some info →
+        get_elem? c.els info.0 ≡ opt_el →
+        (advance_spec c rows i node latest last_forbidden ≡ Some t)
+        ↔ pure_advance_to c rows (nfa_hist c rows i) i node t
+    go_el info None eq_info eq_el =
+        let x_lt : info.0 < length c.els = ((vc.4 node info eq_info).0 node_lt).0 in
+        absurd (grind (default_tactic, x_lt, eq_el))
+    go_el info (Some el) eq_info eq_el =
+        rw (eq_info, eq_el) (go_row info.0 info.1 el (get_elem? rows i) eq_el)
+
+    go_info : (opt_info : Option (ℕ × ℕ)) →
+        get_elem? c.node_info node ≡ opt_info →
+        (advance_spec c rows i node latest last_forbidden ≡ Some t)
+        ↔ pure_advance_to c rows (nfa_hist c rows i) i node t
+    go_info None eq_info = absurd (grind (default_tactic, vc.2, node_lt, eq_info))
+    go_info (Some info) eq_info = go_el info (get_elem? c.els info.0) eq_info refl
+
+-- Element base monotonicity for `sticky_accept` persistence.
+pub els_bases_strict :
+    (c : CompiledStepPattern) (x1 d : ℕ) (el1 el2 : El) →
+    valid_compiled c →
+    get_elem? c.els x1 ≡ Some el1 →
+    get_elem? c.els (x1 + suc d) ≡ Some el2 →
+    el1.base + el1.cap < el2.base
+els_bases_strict c x1 zero el1 el2 vc eq1 eq2 =
+    let v1 = vc.3 x1 el1 eq1 in
+    let nb : next_boundary c.els c.final_node x1 ≡ el2.base = grind eq2 in
+    omega (v1.2, nb)
+els_bases_strict c x1 (suc d) el1 el2 vc eq1 eq2 =
+    let mid_idx = x1 + suc d in
+    let mid_lt : mid_idx < length c.els = grind (default_tactic, eq2) in
+    go (get_elem? c.els mid_idx) refl mid_lt (λ mid eq_m. els_bases_strict c x1 d el1 mid vc eq1 eq_m)
+  where
+    go : (opt : Option El) → get_elem? c.els (x1 + suc d) ≡ opt →
+        x1 + suc d < length c.els →
+        ((mid : El) → get_elem? c.els (x1 + suc d) ≡ Some mid → el1.base + el1.cap < mid.base) →
+        el1.base + el1.cap < el2.base
+    go None eq_m lt _ = absurd (grind (default_tactic, lt, eq_m))
+    go (Some mid) eq_m _ ih =
+        let h1 : el1.base + el1.cap < mid.base = ih mid eq_m in
+        let vm = vc.3 (x1 + suc d) mid eq_m in
+        let step_eq : (x1 + suc d) + 1 ≡ x1 + suc (suc d) = omega in
+        let eq2' : get_elem? c.els ((x1 + suc d) + 1) ≡ Some el2 = rw step_eq eq2 in
+        let nb : next_boundary c.els c.final_node (x1 + suc d) ≡ el2.base = grind eq2' in
+        omega (h1, vm.2, nb)
+
+pub pure_advance_lt_final :
+    (c : CompiledStepPattern) (rows : List StepRow) (hist : ℕ → ℕ → Type 0) (i src t : ℕ) →
+    valid_compiled c → src < c.final_node →
+    pure_advance_to c rows hist i src t → t < c.final_node
+pure_advance_lt_final c rows hist i src t vc src_lt pa =
+    go_info (get_elem? c.node_info src) refl pa
+  where
+    go_k : (el : El) (row : StepRow) (k : ℕ) →
+        el.base + el.cap < c.final_node →
+        src ≡ el.base + k →
+        (consumable_spec el row ≡ true)
+        × elim k [
+            zero ↦
+                (1 ≤ el.cap) × (t ≡ el.base + 1)
+                × elim el.back_ref [
+                    BackRef.None ↦ ⊤
+                  | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+                  | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                        Some gr ↦ across_gap_exists gr rows hist i
+                      | None ↦ ⊥
+                    ]
+                ]
+          | suc k' ↦
+                (((el.rep_tool || el.rep_input) ≡ true) →
+                    (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true))
+                × (((suc k' < el.cap) × (t ≡ src + 1))
+                    ⊎ ((el.cap ≤ suc k') × (el.unbounded ≡ true) × (t ≡ src)))
+        ] → t < c.final_node
+    go_k _ _ zero eb _ h = omega (eb, h.1.0, h.1.1)
+    go_k _ _ (suc _) eb src_eq h =
+        elim h.1.1 [
+            inl lt_c ↦ omega (eb, src_eq, lt_c.0, lt_c.1)
+          | inr ge_c ↦ omega (src_lt, ge_c.2)
+        ]
+
+    go_row : (el : El) (k : ℕ) (opt_row : Option StepRow) →
+        el.base + el.cap < c.final_node →
+        src ≡ el.base + k →
+        elim opt_row [
+            Some row ↦
+                (consumable_spec el row ≡ true)
+                × elim k [
+                    zero ↦
+                        (1 ≤ el.cap) × (t ≡ el.base + 1)
+                        × elim el.back_ref [
+                            BackRef.None ↦ ⊤
+                          | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+                          | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                                Some gr ↦ across_gap_exists gr rows hist i
+                              | None ↦ ⊥
+                            ]
+                        ]
+                  | suc k' ↦
+                        (((el.rep_tool || el.rep_input) ≡ true) →
+                            (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true))
+                        × (((suc k' < el.cap) × (t ≡ src + 1))
+                            ⊎ ((el.cap ≤ suc k') × (el.unbounded ≡ true) × (t ≡ src)))
+                ]
+          | None ↦ ⊥
+        ] → t < c.final_node
+    go_row _ _ None _ _ b = absurd b
+    go_row el k (Some row) eb src_eq h = go_k el row k eb src_eq h
+
+    go_el : (info : ℕ × ℕ) (opt_el : Option El) →
+        get_elem? c.node_info src ≡ Some info →
+        get_elem? c.els info.0 ≡ opt_el →
+        elim opt_el [
+            Some el ↦ elim (get_elem? rows i) [
+                Some row ↦
+                    (consumable_spec el row ≡ true)
+                    × elim info.1 [
+                        zero ↦
+                            (1 ≤ el.cap) × (t ≡ el.base + 1)
+                            × elim el.back_ref [
+                                BackRef.None ↦ ⊤
+                              | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+                              | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                                    Some gr ↦ across_gap_exists gr rows hist i
+                                  | None ↦ ⊥
+                                ]
+                            ]
+                      | suc k' ↦
+                            (((el.rep_tool || el.rep_input) ≡ true) →
+                                (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true))
+                            × (((suc k' < el.cap) × (t ≡ src + 1))
+                                ⊎ ((el.cap ≤ suc k') × (el.unbounded ≡ true) × (t ≡ src)))
+                    ]
+              | None ↦ ⊥
+            ]
+          | None ↦ ⊥
+        ] → t < c.final_node
+    go_el _ None _ _ b = absurd b
+    go_el info (Some el) eq_info eq_el h =
+        let inf = (vc.4 src info eq_info).0 src_lt in
+        let src_eq : src ≡ el.base + info.1 = (inf.1 el eq_el).1 in
+        let eb : el.base + el.cap < c.final_node = (vc.3 info.0 el eq_el).1 in
+        go_row el info.1 (get_elem? rows i) eb src_eq h
+
+    go_info : (opt_info : Option (ℕ × ℕ)) →
+        get_elem? c.node_info src ≡ opt_info →
+        elim opt_info [
+            Some info ↦ elim (get_elem? c.els info.0) [
+                Some el ↦ elim (get_elem? rows i) [
+                    Some row ↦
+                        (consumable_spec el row ≡ true)
+                        × elim info.1 [
+                            zero ↦
+                                (1 ≤ el.cap) × (t ≡ el.base + 1)
+                                × elim el.back_ref [
+                                    BackRef.None ↦ ⊤
+                                  | BackRef.Adjacent ↦ (1 ≤ i) × (same_spec rows i (i - 1) el.ref_tool el.ref_input ≡ true)
+                                  | BackRef.AcrossGap r_idx ↦ elim (get_elem? c.gap_refs r_idx) [
+                                        Some gr ↦ across_gap_exists gr rows hist i
+                                      | None ↦ ⊥
+                                    ]
+                                ]
+                          | suc k' ↦
+                                (((el.rep_tool || el.rep_input) ≡ true) →
+                                    (1 ≤ i) × (same_spec rows i (i - 1) el.rep_tool el.rep_input ≡ true))
+                                × (((suc k' < el.cap) × (t ≡ src + 1))
+                                    ⊎ ((el.cap ≤ suc k') × (el.unbounded ≡ true) × (t ≡ src)))
+                        ]
+                  | None ↦ ⊥
+                ]
+              | None ↦ ⊥
+            ]
+          | None ↦ ⊥
+        ] → t < c.final_node
+    go_info None _ b = absurd b
+    go_info (Some info) eq_info h = go_el info (get_elem? c.els info.0) eq_info refl h
+
+pub close_up_to_below_final :
+    (c : CompiledStepPattern) (P : ℕ → Type 0) (x : ℕ) →
+    valid_compiled c →
+    x < length c.els →
+    (P c.final_node → ⊥) →
+    close_up_to c P x c.final_node → ⊥
+close_up_to_below_final _ _ zero _ _ no_fin h = no_fin h
+close_up_to_below_final c P (suc x) vc x_lt no_fin h =
+    elim h [
+        inl prev ↦ close_up_to_below_final c P x vc omega no_fin prev
+      | inr step ↦ go (get_elem? c.els x) (get_elem? c.els (x + 1)) refl step
+    ]
+  where
+    go : (opt_el opt_next : Option El) →
+        get_elem? c.els (x + 1) ≡ opt_next →
+        elim opt_el [ Some el ↦ (c.final_node ≡ next_boundary c.els c.final_node x) × el_done_prop (close_up_to c P x) el | None ↦ ⊥ ] → ⊥
+    go None _ _ b = b
+    go (Some _) None eq_n _ = absurd (grind (default_tactic, x_lt, eq_n))
+    go (Some _) (Some nel) eq_n s =
+        let nb : next_boundary c.els c.final_node x ≡ nel.base = grind eq_n in
+        let nel_b : nel.base + nel.cap < c.final_node = (vc.3 (x + 1) nel eq_n).1 in
+        omega (s.0, nb, nel_b)
+
+pub sticky_step :
+    (c : CompiledStepPattern) (rows : List StepRow) (i : ℕ) →
+    valid_compiled c →
+    c.sticky_accept ≡ true →
+    i < length rows →
+    nfa_reach c rows i c.final_node →
+    nfa_reach c rows (suc i) c.final_node
+sticky_step c rows i vc sticky i_lt reach_i =
+    let st = vc.6 sticky in
+    let lx = length c.els - 1 in
+    let len_eq : length c.els ≡ suc lx = omega st.0 in
+    go_last (get_elem? c.els lx) (get_elem? rows i) refl refl
+  where
+    step_from : (lx : ℕ) (last : El) (row : StepRow) (src : ℕ) →
+        length c.els ≡ suc lx →
+        get_elem? c.els lx ≡ Some last →
+        get_elem? rows i ≡ Some row →
+        is_trailing_gap_shape last × (last.forbid ≡ 0) →
+        (src ≡ last.base) ⊎ (src ≡ last.base + 1) →
+        pure_advance_to c rows (nfa_hist c rows i) i src (last.base + 1)
+    step_from lx last row src len_eq eq_last eq_row shape src_case =
+        let last_v = vc.3 lx last eq_last in
+        let src_lt : src < c.final_node = elim src_case [ inl e ↦ omega (e, last_v.1, shape.0.2) | inr e ↦ omega (e, last_v.1, shape.0.2) ] in
+        go_info (get_elem? c.node_info src) refl src_lt
+      where
+        go_info : (opt_info : Option (ℕ × ℕ)) → get_elem? c.node_info src ≡ opt_info → src < c.final_node →
+            pure_advance_to c rows (nfa_hist c rows i) i src (last.base + 1)
+        go_info None eq_info src_lt = absurd (grind (default_tactic, vc.2, src_lt, eq_info))
+        go_info (Some info) eq_info src_lt =
+            let inf = (vc.4 src info eq_info).0 src_lt in
+            let x_le : info.0 ≤ lx = omega (inf.0, len_eq) in
+            let sp_x : (info.0 < lx) ⊎ (info.0 ≡ lx) = omega x_le in
+            let x_eq : info.0 ≡ lx = elim sp_x [
+                inl lt ↦
+                    let d = lx - info.0 - 1 in
+                    let sum_eq : info.0 + suc d ≡ lx = omega lt in
+                    let eq_last' : get_elem? c.els (info.0 + suc d) ≡ Some last = rw sum_eq eq_last in
+                    go_other (get_elem? c.els info.0) refl inf.0 inf.1 eq_last'
+              | inr eq ↦ eq
+            ] in
+            let eq_el : get_elem? c.els info.0 ≡ Some last = rw x_eq eq_last in
+            let k_eq : src ≡ last.base + info.1 = (inf.1 last eq_el).1 in
+            let cons_ok : consumable_spec last row ≡ true = grind (default_tactic, shape.0.0, shape.1) in
+            rw (eq_info, eq_el, eq_row) (
+                elim src_case [
+                    inl s0 ↦
+                        let k0 : info.1 ≡ 0 = omega (s0, k_eq) in
+                        rw k0 (cons_ok, (omega shape.0.2, refl, rw shape.0.4 tt))
+                  | inr s1 ↦
+                        let k1 : info.1 ≡ suc 0 = omega (s1, k_eq) in
+                        rw k1 (cons_ok, (λ rt. absurd (grind (shape.0.5, shape.0.6, rt)), inr (omega shape.0.2, shape.0.3, sym s1)))
+                ]
+            )
+          where
+            go_other : (opt_o : Option El) → get_elem? c.els info.0 ≡ opt_o →
+                info.0 < length c.els →
+                ((el : El) → get_elem? c.els info.0 ≡ Some el → (info.1 ≤ el.cap) × (src ≡ el.base + info.1)) →
+                get_elem? c.els (info.0 + suc (lx - info.0 - 1)) ≡ Some last → info.0 ≡ lx
+            go_other None eq_o x_lt _ _ = absurd (grind (default_tactic, x_lt, eq_o))
+            go_other (Some oel) eq_o _ o_fn eq_l' =
+                let strict = els_bases_strict c info.0 (lx - info.0 - 1) oel last vc eq_o eq_l' in
+                let o_inf = o_fn oel eq_o in
+                absurd (elim src_case [ inl s0 ↦ omega (strict, o_inf.0, o_inf.1, s0) | inr s1 ↦ omega (strict, o_inf.0, o_inf.1, s1) ])
+
+    extract_last : (lx : ℕ) (last : El) (P : ℕ → Type 0) →
+        length c.els ≡ suc lx →
+        get_elem? c.els lx ≡ Some last →
+        is_trailing_gap_shape last × (last.forbid ≡ 0) →
+        (P c.final_node → ⊥) →
+        close_up_to c P (length c.els) c.final_node →
+        close_up_to c P (length c.els) last.base ⊎ close_up_to c P (length c.els) (last.base + 1)
+    extract_last lx last P len_eq eq_last shape no_fin cl =
+        go_cl (length c.els) len_eq cl
+      where
+        go_opt : (m : ℕ) (opt : Option El) → opt ≡ Some last →
+            elim opt [ Some el ↦ (c.final_node ≡ next_boundary c.els c.final_node m) × el_done_prop (close_up_to c P m) el | None ↦ ⊥ ] →
+            (c.final_node ≡ next_boundary c.els c.final_node m) × el_done_prop (close_up_to c P m) last
+        go_opt _ None eq _ = absurd (grind eq)
+        go_opt _ (Some el) eq s =
+            let e : el ≡ last = grind eq in
+            rw (sym e) s
+
+        go_cl : (n : ℕ) → n ≡ suc lx → close_up_to c P n c.final_node →
+            close_up_to c P n last.base ⊎ close_up_to c P n (last.base + 1)
+        go_cl zero eq _ = absurd (omega eq)
+        go_cl (suc m) eq h =
+            let m_eq : m ≡ lx = omega eq in
+            let eq_m : get_elem? c.els m ≡ Some last = rw m_eq eq_last in
+            elim h [
+                inl prev ↦ absurd (close_up_to_below_final c P m vc omega no_fin prev)
+              | inr step ↦
+                    let step' = go_opt m (get_elem? c.els m) eq_m step in
+                    elim step'.1 [
+                        inl base ↦ inl (inl base.1)
+                      | inr rep ↦
+                            let k1 : rep.0 ≡ 1 = omega (rep.1, rep.3, shape.0.2) in
+                            let idx_eq : last.base + 1 ≡ last.base + rep.0 = omega k1 in
+                            inr (inl (rw idx_eq rep.4))
+                    ]
+            ]
+
+    finish_step : (lx : ℕ) (last : El) (row : StepRow) →
+        length c.els ≡ suc lx →
+        get_elem? c.els lx ≡ Some last →
+        get_elem? rows i ≡ Some row →
+        is_trailing_gap_shape last × (last.forbid ≡ 0) →
+        nfa_reach c rows i last.base ⊎ nfa_reach c rows i (last.base + 1) →
+        nfa_reach c rows (suc i) c.final_node
+    finish_step lx last row len_eq eq_last eq_row shape has_src =
+        let last_v = vc.3 lx last eq_last in
+        let step_to : ℕ → Type 0 =
+            λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows i i src × pure_advance_to c rows (nfa_hist c rows i) i src t in
+        let hit : step_to (last.base + 1) = elim has_src [
+            inl h0 ↦ (last.base, omega (last_v.1, shape.0.2), h0, step_from lx last row last.base len_eq eq_last eq_row shape (inl refl))
+          | inr h1 ↦ (last.base + 1, omega (last_v.1, shape.0.2), h1, step_from lx last row (last.base + 1) len_eq eq_last eq_row shape (inr refl))
+        ] in
+        let in_lx : close_up_to c step_to lx (last.base + 1) = close_up_to_base c step_to lx (last.base + 1) hit in
+        let nb_eq : next_boundary c.els c.final_node lx ≡ c.final_node = grind (default_tactic, len_eq) in
+        let done_last : el_done_prop (close_up_to c step_to lx) last =
+            inr (1, omega, omega shape.0.1, omega shape.0.2, in_lx) in
+        let cl_suc : close_up_to c step_to (suc lx) c.final_node =
+            inr (rw eq_last (sym nb_eq, done_last)) in
+        (nfa_reach_suc_iff c rows i c.final_node).1 (rw len_eq cl_suc)
+
+    go_last : (opt_last : Option El) (opt_row : Option StepRow) →
+        get_elem? c.els (length c.els - 1) ≡ opt_last →
+        get_elem? rows i ≡ opt_row →
+        nfa_reach c rows (suc i) c.final_node
+    go_last None _ eq_l _ = absurd (grind (default_tactic, (vc.6 sticky).0, eq_l))
+    go_last _ None _ eq_r = absurd (grind (default_tactic, i_lt, eq_r))
+    go_last (Some last) (Some row) eq_last eq_row =
+        let st = vc.6 sticky in
+        let lx = length c.els - 1 in
+        let len_eq : length c.els ≡ suc lx = omega st.0 in
+        let shape = st.1 last eq_last in
+        let fin_ge2 : 2 ≤ c.final_node = omega ((vc.3 lx last eq_last).1, shape.0.2) in
+        go_i lx len_eq eq_last shape fin_ge2 i reach_i refl
+      where
+        go_i : (lx : ℕ) → length c.els ≡ suc lx →
+            get_elem? c.els lx ≡ Some last →
+            is_trailing_gap_shape last × (last.forbid ≡ 0) →
+            2 ≤ c.final_node →
+            (k : ℕ) → nfa_reach c rows k c.final_node → k ≡ i → nfa_reach c rows (suc i) c.final_node
+        go_i lx len_eq eq_l shape fin_ge2 zero r0 eq0 =
+            let has_src = extract_last lx last (λ n. n ≡ 0) len_eq eq_l shape (λ h. omega (h, fin_ge2)) r0 in
+            finish_step lx last row len_eq eq_l eq_row shape (rw (sym eq0) has_src)
+        go_i lx len_eq eq_l shape _ (suc p) rp eqs =
+            let cl = (nfa_reach_suc_iff c rows p c.final_node).0 rp in
+            let has_src_cl = extract_last lx last
+                (λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows p p src × pure_advance_to c rows (nfa_hist c rows p) p src t)
+                len_eq eq_l shape
+                (λ w. omega (pure_advance_lt_final c rows (nfa_hist c rows p) p w.0 c.final_node vc w.1 w.3))
+                cl in
+            let has_src : nfa_reach c rows (suc p) last.base ⊎ nfa_reach c rows (suc p) (last.base + 1) =
+                elim has_src_cl [
+                    inl h0 ↦ inl ((nfa_reach_suc_iff c rows p last.base).1 h0)
+                  | inr h1 ↦ inr ((nfa_reach_suc_iff c rows p (last.base + 1)).1 h1)
+                ] in
+            finish_step lx last row len_eq eq_l eq_row shape (rw (sym eqs) has_src)
+
+pub sticky_persists :
+    (c : CompiledStepPattern) (rows : List StepRow) (i d : ℕ) →
+    valid_compiled c →
+    c.sticky_accept ≡ true →
+    i + d ≤ length rows →
+    nfa_reach c rows i c.final_node →
+    nfa_reach c rows (i + d) c.final_node
+sticky_persists c rows i zero _ _ _ h =
+    let eq : i + 0 ≡ i = omega in
+    rw eq h
+sticky_persists c rows i (suc d) vc sticky bound h =
+    let prev = sticky_persists c rows i d vc sticky omega h in
+    let nxt = sticky_step c rows (i + d) vc sticky omega prev in
+    let eq : i + suc d ≡ suc (i + d) = omega in
+    rw eq nxt
+
+pub nfa_reach_rw :
+    (c : CompiledStepPattern) (rows : List StepRow) (t1 t2 node : ℕ) →
+    t1 ≡ t2 → nfa_reach c rows t1 node → nfa_reach c rows t2 node
+nfa_reach_rw c rows t1 t2 node eq h = rw (sym eq) h
+
+pub empty_stays_empty :
+    (c : CompiledStepPattern) (rows : List StepRow) (i d node : ℕ) →
+    ((src : ℕ) → src < c.final_node → nfa_reach c rows i src → (t : ℕ) → pure_advance_to c rows (nfa_hist c rows i) i src t → ⊥) →
+    nfa_reach c rows (suc i + d) node → ⊥
+empty_stays_empty c rows i zero node no_step h =
+    let eq : suc i + 0 ≡ suc i = omega in
+    let cl = (nfa_reach_suc_iff c rows i node).0 (nfa_reach_rw c rows (suc i + 0) (suc i) node eq h) in
+    close_up_to_empty c (λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows i i src × pure_advance_to c rows (nfa_hist c rows i) i src t) (length c.els) node
+        (λ t w. no_step w.0 w.1 w.2 t w.3) cl
+empty_stays_empty c rows i (suc d) node no_step h =
+    let eq : suc i + suc d ≡ suc (suc i + d) = omega in
+    let cl = (nfa_reach_suc_iff c rows (suc i + d) node).0 (nfa_reach_rw c rows (suc i + suc d) (suc (suc i + d)) node eq h) in
+    close_up_to_empty c (λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows (suc i + d) (suc i + d) src × pure_advance_to c rows (nfa_hist c rows (suc i + d)) (suc i + d) src t) (length c.els) node
+        (λ _ w. empty_stays_empty c rows i d w.0 no_step w.2) cl
+
+-- Shared proof for Goal 6 & Goal 7: `close(step_all_words(cur))` equals `nfa_reach (i + 1)`.
+pub step_closed_exact :
+    (c : CompiledStepPattern) (rows : List StepRow) (i : ℕ)
+    (cur next_step next_closed : List ℕ)
+    (latest : List (Map (ℕ × ℕ) ℕ)) (last_forbidden : List (Option ℕ)) →
+    valid_compiled c →
+    length latest ≡ length c.gap_refs →
+    length last_forbidden ≡ length c.gap_refs →
+    latest_exact c rows i latest →
+    last_forbid_exact c rows i last_forbidden →
+    ((node : ℕ) → node ≤ c.final_node → (bitset_has cur node ≡ true) ↔ nfa_reach c rows i node) →
+    ((t : ℕ) → (bitset_has next_step t ≡ true) ↔ cur_reaches c rows i cur latest last_forbidden t) →
+    ((node : ℕ) → node ≤ c.final_node → (bitset_has next_closed node ≡ true) ↔ close_up_to c (λ n. bitset_has next_step n ≡ true) (length c.els) node) →
+    (node : ℕ) → node ≤ c.final_node →
+    (bitset_has next_closed node ≡ true) ↔ nfa_reach c rows (i + 1) node
+step_closed_exact c rows i cur next_step next_closed latest last_forbidden vc lat_len lf_len lat_ex lf_ex cur_ex step_ex close_ex node node_le =
+    let next_i : i + 1 ≡ suc i = omega in
+    let step_to : ℕ → Type 0 =
+        λ t. (src : ℕ) × (src < c.final_node) × nfa_hist c rows i i src × pure_advance_to c rows (nfa_hist c rows i) i src t in
+    let fwd : (t : ℕ) → bitset_has next_step t ≡ true → step_to t =
+        λ t hb.
+            let cr = (step_ex t).0 hb in
+            let adv = (advance_spec_iff c rows i cr.0 t latest last_forbidden vc cr.1 lat_len lf_len lat_ex lf_ex).0 cr.3 in
+            (cr.0, cr.1, (cur_ex cr.0 omega).0 cr.2, adv) in
+    let bwd : (t : ℕ) → step_to t → bitset_has next_step t ≡ true =
+        λ t w.
+            let adv = (advance_spec_iff c rows i w.0 t latest last_forbidden vc w.1 lat_len lf_len lat_ex lf_ex).1 w.3 in
+            (step_ex t).1 (w.0, w.1, (cur_ex w.0 omega).1 w.2, adv) in
+    rw next_i (
+        ( λ hb. (nfa_reach_suc_iff c rows i node).1 (close_up_to_mono c (λ n. bitset_has next_step n ≡ true) step_to (length c.els) node fwd ((close_ex node node_le).0 hb))
+        , λ nr. (close_ex node node_le).1 (close_up_to_mono c step_to (λ n. bitset_has next_step n ≡ true) (length c.els) node bwd ((nfa_reach_suc_iff c rows i node).0 nr))
+        )
+    )
+
+-- Small helpers for `update_latest` and `update_feasible` (clause-level `where` only).
+pub row_key_contradict :
+    (rows : List StepRow) (gr : GapRef) (key : ℕ × ℕ) (p : ℕ) →
+    (opt_rp : Option StepRow) → get_elem? rows p ≡ opt_rp →
+    elim opt_rp [ Some rp ↦ key_spec rp gr.ref_tool gr.ref_input ≡ Some key | None ↦ ⊥ ] →
+    ((rp : StepRow) → get_elem? rows p ≡ Some rp → key_spec rp gr.ref_tool gr.ref_input ≡ Some key → ⊥) → ⊥
+row_key_contradict _ _ _ _ None _ b _ = b
+row_key_contradict _ _ _ _ (Some rp) eq_rp krp f = f rp eq_rp krp
+
+pub row_key_build :
+    (rows : List StepRow) (gr : GapRef) (key : ℕ × ℕ) (p : ℕ) →
+    p < length rows →
+    (opt_rp : Option StepRow) → get_elem? rows p ≡ opt_rp →
+    ((rp : StepRow) → get_elem? rows p ≡ Some rp → key_spec rp gr.ref_tool gr.ref_input ≡ Some key) →
+    elim opt_rp [ Some rp ↦ key_spec rp gr.ref_tool gr.ref_input ≡ Some key | None ↦ ⊥ ]
+row_key_build _ _ _ _ plt None eq_rp _ = absurd (grind (default_tactic, plt, eq_rp))
+row_key_build _ _ _ _ _ (Some rp) eq_rp f = f rp eq_rp
+
+pub last_forbid_lift :
+    (rows : List StepRow) (gr : GapRef) (i : ℕ) (lfv : Option ℕ) →
+    elim lfv [
+        None ↦ (q : ℕ) → q < i → row_forbids rows q gr.gap_forbid ≡ false
+      | Some f ↦ (f < i) × (row_forbids rows f gr.gap_forbid ≡ true) × ((q : ℕ) → f < q → q < i → row_forbids rows q gr.gap_forbid ≡ false)
+    ] →
+    row_forbids rows i gr.gap_forbid ≡ false →
+    elim lfv [
+        None ↦ (q : ℕ) → q < i + 1 → row_forbids rows q gr.gap_forbid ≡ false
+      | Some f ↦ (f < i + 1) × (row_forbids rows f gr.gap_forbid ≡ true) × ((q : ℕ) → f < q → q < i + 1 → row_forbids rows q gr.gap_forbid ≡ false)
+    ]
+last_forbid_lift _ _ i None pf rff = λ q qlt.
+    let qs : (q < i) ⊎ (q ≡ i) = omega qlt in
+    elim qs [ inl l ↦ pf q l | inr e ↦ rw e rff ]
+last_forbid_lift _ _ i (Some f) pf rff =
+    ( omega pf.0
+    , pf.1
+    , λ q flt qlt.
+        let qs : (q < i) ⊎ (q ≡ i) = omega qlt in
+        elim qs [ inl l ↦ pf.2 q flt l | inr e ↦ rw e rff ]
+    )
+
+pub map_lookup_other :
+    {V : Type 0} {eq : (ℕ × ℕ) → (ℕ × ℕ) → Bool} {hash : (ℕ × ℕ) → ℕ → Type 0}
+    (old new lat : Map (ℕ × ℕ) V) (k_new key : ℕ × ℕ) (v : V) →
+    Assigns eq hash (eq k_new) (Some v) old new →
+    lat ≡ new →
+    pair_eq k_new key ≡ false →
+    ((a b : ℕ × ℕ) → pair_eq a b ≡ eq a b) →
+    lookup lat (pair_eq key) ≡ lookup old (pair_eq key)
+map_lookup_other {eq = eq} old new lat k_new key _ assigns lat_eq kne eq_ext =
+    let lk_cond = assigns.lookups key in
+    let eq_new : lookup new (pair_eq key) ≡ lookup new (eq key) = same_value (pair_eq key) (eq key) (eq_ext key) new in
+    let eq_old : lookup old (pair_eq key) ≡ lookup old (eq key) = same_value (pair_eq key) (eq key) (eq_ext key) old in
+    let eq_f : eq k_new key ≡ false = grind only (eq_ext k_new key, kne) in
+    grind only (lat_eq, eq_new, eq_old, eq_f, lk_cond)
+
+-- ---- Goal 1: `update_latest-loop-r-preserved` ----
+
+pub impl-CompiledStepPattern-update_latest-loop-r-preserved {𝓁} :
+    impl-CompiledStepPattern-update_latest-loop-r-preserved-goal {𝓁}
+impl-CompiledStepPattern-update_latest-loop-r-preserved known =
+    let c = known.args.self.now in
+    let rows = known.args.rows.now in
+    let i = known.args.i in
+    let r = known.loop-r.r in
+    ( grind default_tactic
+    , grind default_tactic
+    , λ j j_lt gr lat eq_gr eq_lat key.
+        let sp : (j < r) ⊎ (j ≡ r) = omega j_lt in
+        elim sp [
+            inl lt ↦
+                let same_lat : get_elem? known.loop-r.latest j ≡ Some lat = grind (default_tactic, lt, eq_lat) in
+                known.loop-r.invariant.2 j lt gr lat eq_gr same_lat key
+          | inr eq_j ↦
+                let eq_gr_r : get_elem? c.gap_refs r ≡ Some gr = rw (sym eq_j) eq_gr in
+                let gm_eq : gr.gap_min ≡ known.element-value.value.gap_min = grind (default_tactic, eq_gr_r) in
+                let i_sp : (i ≡ 0) ⊎ (0 < i) = omega in
+                elim i_sp [
+                    inl i0 ↦
+                        let orig_lat : get_elem? known.args.latest.old r ≡ Some lat =
+                            let kept = known.loop-r.invariant.3 r omega in
+                            grind (default_tactic, eq_j, eq_lat, i0, kept) in
+                        let prev = known.requires.latest_prev r gr lat eq_gr_r orig_lat key in
+                        let sub0 : i - 1 ≡ i = omega i0 in
+                        rw (sym sub0) prev
+                  | inr i_pos ↦
+                        let prev_i = i - 1 in
+                        let i_suc : i ≡ suc prev_i = omega i_pos in
+                        let orig_eq : get_elem? known.loop-r.latest r ≡ get_elem? known.args.latest.old r =
+                            known.loop-r.invariant.3 r omega in
+                        elim known.if-gap_min-i.branch [
+                            inr not_lt ↦
+                                let same_lat : get_elem? known.args.latest.old r ≡ Some lat =
+                                    grind (default_tactic, eq_j, eq_lat, orig_eq) in
+                                let prev = known.requires.latest_prev r gr lat eq_gr_r same_lat key in
+                                rw i_suc (latest_lift_unchanged c rows gr prev_i lat key prev (λ p peq _. absurd (omega (peq, i_suc, not_lt.if-gap_min-i.is, gm_eq))))
+                          | inl lt_w ↦
+                                elim lt_w.if-deref.branch [
+                                    inr not_feas ↦
+                                        let same_lat : get_elem? known.args.latest.old r ≡ Some lat =
+                                            grind (default_tactic, eq_j, eq_lat, orig_eq) in
+                                        let prev = known.requires.latest_prev r gr lat eq_gr_r same_lat key in
+                                        rw i_suc (latest_lift_unchanged c rows gr prev_i lat key prev (λ p peq elig.
+                                            let p_eq : p ≡ lt_w.p.result = omega (peq, i_suc, lt_w.p.is, gm_eq) in
+                                            let frow_ex = known.requires.feas_exact r gr lt_w.element-feasible.value eq_gr_r lt_w.element-feasible.is p (omega (peq, i_suc)) in
+                                            let h_at_i : nfa_hist c rows i (p + 1) gr.gap_boundary = rw i_suc elig.1 in
+                                            let is_t : get_or lt_w.element-feasible.value p false ≡ true = frow_ex.1 h_at_i in
+                                            absurd (grind (default_tactic, p_eq, is_t, not_feas.if-deref.is))))
+                                  | inl feas_w ↦
+                                        elim feas_w.after-match-key.branch [
+                                            inr no_key ↦
+                                                let same_lat : get_elem? known.args.latest.old r ≡ Some lat =
+                                                    grind (default_tactic, eq_j, eq_lat, orig_eq) in
+                                                let prev = known.requires.latest_prev r gr lat eq_gr_r same_lat key in
+                                                rw i_suc (latest_lift_unchanged c rows gr prev_i lat key prev (λ p peq elig.
+                                                    let p_eq : p ≡ lt_w.p.result = omega (peq, i_suc, lt_w.p.is, gm_eq) in
+                                                    row_key_contradict rows gr key p (get_elem? rows p) refl elig.2 (λ rp eq_rp krp.
+                                                        absurd (grind (default_tactic, eq_gr_r, eq_rp, krp, p_eq, feas_w.key.ensures.value, no_key.in-None.is)))))
+                                          | inl ins_w ↦
+                                                let k_new = ins_w.in-Some.field-0 in
+                                                let lat_eq : lat ≡ ins_w.borrow-insert.new = grind (default_tactic, eq_j, eq_lat) in
+                                                let old_lat = ins_w.element-latest.value in
+                                                let orig_old : get_elem? known.args.latest.old r ≡ Some old_lat =
+                                                    grind (orig_eq, ins_w.element-latest.is) in
+                                                let prev = known.requires.latest_prev r gr old_lat eq_gr_r orig_old key in
+                                                elim (pair_eq_cases key k_new) [
+                                                    inl keq ↦
+                                                        let lk_is : lookup lat (pair_eq key) ≡ Some lt_w.p.result =
+                                                            grind only (with_maps, lat_eq, keq, ins_w.insert.ensures.value, pair_eq_refl) in
+                                                        let p_lt_i : lt_w.p.result < i = omega (lt_w.if-gap_min-i.is, lt_w.p.is, gm_eq) in
+                                                        let frow_ex = known.requires.feas_exact r gr lt_w.element-feasible.value eq_gr_r lt_w.element-feasible.is lt_w.p.result p_lt_i in
+                                                        let hist_p : nfa_hist c rows i (lt_w.p.result + 1) gr.gap_boundary =
+                                                            frow_ex.0 (grind (default_tactic, feas_w.if-deref.is)) in
+                                                        let row_p_ok = row_key_build rows gr key lt_w.p.result (omega p_lt_i) (get_elem? rows lt_w.p.result) refl (λ rp eq_rp.
+                                                            grind (default_tactic, eq_gr_r, eq_rp, keq, feas_w.key.ensures.value, ins_w.in-Some.is)) in
+                                                        let elig_p : eligible_target c rows gr i key lt_w.p.result =
+                                                            (omega (lt_w.if-gap_min-i.is, lt_w.p.is, gm_eq), hist_p, row_p_ok) in
+                                                        rw lk_is (elig_p, λ p2 elig2. omega (elig2.0, lt_w.p.is, gm_eq))
+                                                  | inr kne ↦
+                                                        let kne_rev : pair_eq k_new key ≡ false = grind only kne in
+                                                        let ins_res = ins_w.insert.ensures.value (grind only with_maps) in
+                                                        let lk_same : lookup lat (pair_eq key) ≡ lookup old_lat (pair_eq key) =
+                                                            map_lookup_other old_lat ins_w.borrow-insert.new lat k_new key lt_w.p.result
+                                                                ins_res.1 lat_eq kne_rev (λ a b. grind only refl) in
+                                                        rw (lk_same, i_suc) (latest_lift_unchanged c rows gr prev_i old_lat key prev (λ p peq elig.
+                                                            let p_eq : p ≡ lt_w.p.result = omega (peq, i_suc, lt_w.p.is, gm_eq) in
+                                                            row_key_contradict rows gr key p (get_elem? rows p) refl elig.2 (λ rp eq_rp krp.
+                                                                let keq : key ≡ k_new = grind (default_tactic, eq_gr_r, eq_rp, krp, p_eq, feas_w.key.ensures.value, ins_w.in-Some.is) in
+                                                                absurd (grind (keq, kne, pair_eq_refl key)))))
+                                                ]
+                                        ]
+                                ]
+                        ]
+                ]
+        ]
+    , grind default_tactic
+    )
+
+-- ---- Goal 2: `update_feasible-loop-ur-preserved` ----
+
+pub impl-CompiledStepPattern-update_feasible-loop-ur-preserved {𝓁} :
+    impl-CompiledStepPattern-update_feasible-loop-ur-preserved-goal {𝓁}
+impl-CompiledStepPattern-update_feasible-loop-ur-preserved known =
+    let c = known.args.self.now in
+    let rows = known.args.rows.now in
+    let i = known.args.i in
+    let ur = known.loop-ur.ur in
+    let next_i : i + 1 ≡ suc i = omega in
+    ( grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , λ j j_lt gr frow eq_gr eq_frow p p_lt.
+        let sp : (j < ur) ⊎ (j ≡ ur) = omega j_lt in
+        elim sp [
+            inl lt ↦
+                let same_f : get_elem? known.loop-ur.feasible j ≡ Some frow = grind (default_tactic, lt, eq_frow) in
+                known.loop-ur.invariant.4 j lt gr frow eq_gr same_f p p_lt
+          | inr eq_j ↦
+                let eq_gr_u : get_elem? c.gap_refs ur ≡ Some gr = rw (sym eq_j) eq_gr in
+                let p_sp : (p < i) ⊎ (p ≡ i) = omega p_lt in
+                elim p_sp [
+                    inl plt ↦
+                        let old_f = known.element-feasible.value in
+                        let orig_f : get_elem? known.args.feasible.old ur ≡ Some old_f =
+                            grind (known.loop-ur.invariant.5 ur omega, known.element-feasible.is) in
+                        let prev = known.requires.feas_prev ur gr old_f eq_gr_u orig_f p plt in
+                        let hist_iff = nfa_hist_step_lt c rows i (p + 1) gr.gap_boundary omega in
+                        let val_same : get_or frow p false ≡ get_or old_f p false = grind (default_tactic, eq_j, eq_frow, plt) in
+                        rw (val_same, next_i) (
+                            ( λ h. hist_iff.1 (prev.0 h)
+                            , λ h. prev.1 (hist_iff.0 h)
+                            )
+                        )
+                  | inr peq ↦
+                        let gr_le : gr.gap_boundary ≤ c.final_node = known.requires.valid.5 ur gr eq_gr_u in
+                        let nx = known.requires.next_exact gr.gap_boundary gr_le in
+                        let val_at_i : get_or frow p false ≡ bitset_has known.args.next.now gr.gap_boundary =
+                            grind (default_tactic, eq_j, eq_gr_u, eq_frow, peq) in
+                        rw (val_at_i, peq) nx
+                ]
+        ]
+    , grind default_tactic
+    , λ j j_lt gr lf eq_gr eq_lf.
+        let sp : (j < ur) ⊎ (j ≡ ur) = omega j_lt in
+        elim sp [
+            inl lt ↦
+                let same_l : get_elem? known.loop-ur.last_forbidden j ≡ Some lf = grind (default_tactic, lt, eq_lf) in
+                known.loop-ur.invariant.6 j lt gr lf eq_gr same_l
+          | inr eq_j ↦
+                let eq_gr_u : get_elem? c.gap_refs ur ≡ Some gr = rw (sym eq_j) eq_gr in
+                elim known.if-mask-ne0.branch [
+                    inl forb_w ↦
+                        let lf_eq : lf ≡ Some i = grind (default_tactic, eq_j, eq_lf) in
+                        let rf_t : row_forbids rows i gr.gap_forbid ≡ true =
+                            grind (default_tactic, eq_gr_u, known.element-rows.is, forb_w.if-mask-ne0.is) in
+                        rw lf_eq (omega, rf_t, λ q q1 q2. absurd (omega (q1, q2)))
+                  | inr ok_w ↦
+                        let orig_l : get_elem? known.args.last_forbidden.old ur ≡ Some lf =
+                            grind (default_tactic, eq_j, eq_lf, known.loop-ur.invariant.7 ur omega) in
+                        let prev = known.requires.forbid_prev ur gr lf eq_gr_u orig_l in
+                        let rf_f : row_forbids rows i gr.gap_forbid ≡ false =
+                            grind (default_tactic, eq_gr_u, known.element-rows.is, ok_w.if-mask-ne0.is) in
+                        last_forbid_lift rows gr i lf prev rf_f
+                ]
+        ]
+    , grind default_tactic
+    )
+
+-- ---- Goal 3: `simulate-loop-init_r-init` ----
+
+pub impl-CompiledStepPattern-simulate-loop-init_r-init {𝓁} :
+    impl-CompiledStepPattern-simulate-loop-init_r-init-goal {𝓁}
+impl-CompiledStepPattern-simulate-loop-init_r-init known =
+    let c = known.args.self.now in
     ( grind default_tactic
     , grind default_tactic
     , grind default_tactic
     , grind default_tactic
     , grind default_tactic
-    , λ node info at_node.
-        let split : (node < known.loop-x.next_base) ⊎ (known.loop-x.next_base ≤ node) = omega in
-        elim split [
-            inl lt ↦
-                let kept = known.push_el_nodes.ensures.old_kept node in
-                let prev = known.loop-x.invariant.5 node info in
-                grind (default_tactic, kept, prev)
-          | inr ge ↦
-                let entry = known.push_el_nodes.ensures.new_entries (node - known.loop-x.next_base) in
-                grind (default_tactic, entry)
-        ]
+    , grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , λ node node_le.
+        let init_fwd : (n : ℕ) → bitset_has known.deref_mut-2.result.old n ≡ true → n ≡ 0 =
+            λ n hb.
+                let sp : (n ≡ 0) ⊎ (n ≢ 0) = omega in
+                elim sp [ inl e ↦ e | inr ne ↦ absurd (grind (default_tactic, ne, hb)) ] in
+        let init_bwd : (n : ℕ) → n ≡ 0 → bitset_has known.deref_mut-2.result.old n ≡ true =
+            λ n e. grind (default_tactic, e) in
+        let cl = known.close.ensures.exact node node_le in
+        ( λ hb. close_up_to_mono c (λ n. bitset_has known.deref_mut-2.result.old n ≡ true) (λ n. n ≡ 0) (length c.els) node init_fwd (cl.0 (grind (default_tactic, hb)))
+        , λ nr. grind (default_tactic, cl.1 (close_up_to_mono c (λ n. n ≡ 0) (λ n. bitset_has known.deref_mut-2.result.old n ≡ true) (length c.els) node init_bwd nr))
+        )
+    , grind default_tactic
+    )
+
+-- ---- Goal 4: `simulate-returns-then-bit-clause-exact` (sticky_accept early return) ----
+
+pub impl-CompiledStepPattern-simulate-returns-then-bit-clause-exact {𝓁} :
+    impl-CompiledStepPattern-simulate-returns-then-bit-clause-exact-goal {𝓁}
+impl-CompiledStepPattern-simulate-returns-then-bit-clause-exact known =
+    let c = known.args.self.now in
+    let rows = known.args.rows.now in
+    let i = known.loop-i.i in
+    let lim = known.args.limit in
+    let reach_i : nfa_reach c rows i c.final_node =
+        (known.loop-i.invariant.3 c.final_node omega).0 (grind default_tactic) in
+    let d = lim - i in
+    let sum_eq : lim ≡ i + d = omega in
+    let reach_lim : nfa_reach c rows lim c.final_node =
+        rw sum_eq (sticky_persists c rows i d known.requires.valid known.if-sticky_accept.is omega reach_i) in
+    (reach_i, reach_lim)
+
+-- ---- Goal 5: `simulate-returns-then-not-any-clause-exact` (empty state early return) ----
+
+pub impl-CompiledStepPattern-simulate-returns-then-not-any-clause-exact {𝓁} :
+    impl-CompiledStepPattern-simulate-returns-then-not-any-clause-exact-goal {𝓁}
+impl-CompiledStepPattern-simulate-returns-then-not-any-clause-exact known =
+    let c = known.args.self.now in
+    let rows = known.args.rows.now in
+    let i = known.loop-i.i in
+    let lim = known.args.limit in
+    let d = lim - (i + 1) in
+    let sum_eq : lim ≡ suc i + d = omega in
+    let no_step : (src : ℕ) → src < c.final_node → nfa_reach c rows i src → (t : ℕ) → pure_advance_to c rows (nfa_hist c rows i) i src t → ⊥ =
+        λ src src_lt r_src t pa.
+            let adv = (advance_spec_iff c rows i src t known.deref-4.result.now known.deref-5.result.now
+                known.requires.valid src_lt (grind default_tactic) (grind default_tactic)
+                (grind (default_tactic, known.update_latest.ensures.latest_now))
+                (grind (default_tactic, known.loop-i.invariant.11))).1 pa in
+            let has_src : bitset_has known.deref-3.result.now src ≡ true =
+                grind (default_tactic, (known.loop-i.invariant.3 src omega).1 r_src) in
+            let any_t : known.step_all_words-any.result ≡ true =
+                known.step_all_words-any.ensures.exact_any.1 (t, (src, src_lt, has_src, adv)) in
+            absurd (grind (any_t, known.if-not-any.is)) in
+    λ reach_lim. empty_stays_empty c rows i d c.final_node no_step (rw (sym sum_eq) reach_lim)
+
+-- ---- Goal 6: `simulate-update_feasible-requires-clause-next_exact` ----
+
+pub impl-CompiledStepPattern-simulate-update_feasible-requires-clause-next_exact {𝓁} :
+    impl-CompiledStepPattern-simulate-update_feasible-requires-clause-next_exact-goal {𝓁}
+impl-CompiledStepPattern-simulate-update_feasible-requires-clause-next_exact known =
+    let c = known.args.self.now in
+    let rows = known.args.rows.now in
+    let i = known.loop-i.i in
+    step_closed_exact c rows i
+        known.deref-3.result.now known.deref_mut-6.result.old known.deref-6.result.now
+        known.deref-4.result.now known.deref-5.result.now
+        known.requires.valid
+        (grind default_tactic) (grind default_tactic)
+        (grind (default_tactic, known.update_latest.ensures.latest_now))
+        (grind (default_tactic, known.loop-i.invariant.11))
+        (λ n le.
+            let h = known.loop-i.invariant.3 n le in
+            (λ hb. h.0 (grind (default_tactic, hb)), λ nr. grind (default_tactic, h.1 nr)))
+        (λ t.
+            let h = known.step_all_words-any.ensures.exact_bits t in
+            (λ hb. h.0 (grind (default_tactic, hb)), λ cr. grind (default_tactic, h.1 cr)))
+        (λ n le.
+            let h = known.close-2.ensures.exact n le in
+            (λ hb. h.0 (grind (default_tactic, hb)), λ cl. grind (default_tactic, h.1 cl)))
+
+-- ---- Goal 7: `simulate-loop-i-preserved` ----
+
+pub impl-CompiledStepPattern-simulate-loop-i-preserved {𝓁} :
+    impl-CompiledStepPattern-simulate-loop-i-preserved-goal {𝓁}
+impl-CompiledStepPattern-simulate-loop-i-preserved known =
+    let c = known.args.self.now in
+    let rows = known.args.rows.now in
+    let i = known.loop-i.i in
+    ( grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , λ node node_le.
+        let ex = step_closed_exact c rows i
+            known.deref-3.result.now known.deref_mut-6.result.old known.deref-6.result.now
+            known.deref-4.result.now known.deref-5.result.now
+            known.requires.valid
+            (grind default_tactic) (grind default_tactic)
+            (grind (default_tactic, known.update_latest.ensures.latest_now))
+            (grind (default_tactic, known.loop-i.invariant.11))
+            (λ n le.
+                let h = known.loop-i.invariant.3 n le in
+                (λ hb. h.0 (grind (default_tactic, hb)), λ nr. grind (default_tactic, h.1 nr)))
+            (λ t.
+                let h = known.step_all_words-any.ensures.exact_bits t in
+                (λ hb. h.0 (grind (default_tactic, hb)), λ cr. grind (default_tactic, h.1 cr)))
+            (λ n le.
+                let h = known.close-2.ensures.exact n le in
+                (λ hb. h.0 (grind (default_tactic, hb)), λ cl. grind (default_tactic, h.1 cl)))
+            node node_le in
+        rw known.i.is (
+            ( λ hb. ex.0 (grind (default_tactic, hb))
+            , λ nr. grind (default_tactic, ex.1 nr)
+            )
+        )
+    , grind default_tactic
+    , grind default_tactic
+    , grind default_tactic
+    , grind (default_tactic, known.update_feasible.ensures.feas_now)
+    , grind default_tactic
+    , let sub_eq : known.i.result - 1 ≡ i = omega in
+      rw sub_eq (grind (default_tactic, known.update_latest.ensures.latest_now))
+    , grind default_tactic
+    , grind (default_tactic, known.update_feasible.ensures.forbid_now)
     )

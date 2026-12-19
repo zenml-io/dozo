@@ -7,6 +7,8 @@
 #![targets("x86_64-linux")]
 
 ghost { from native.List use get_elem? };
+ghost { from Prim.Native.Nat use suc, zero };
+ghost { from Rattle.std.specs.Collections.Hashed use Map, lookup };
 
 use std::collections::HashMap;
 
@@ -117,7 +119,7 @@ fn invalid_err(why: &str) -> KuraError {
 
 #[total]
 fn implicit_gap() -> El
-    ensures { specs.pre_el_valid result }
+    ensures { specs.pre_el_valid result × specs.is_trailing_gap_shape result }
 {
     El {
         pred_bit: None,
@@ -227,7 +229,10 @@ fn collect_elements(p: &StepPattern) -> Result<(Vec<El>, usize)>
     requires { (1 ≤ length p.now.sequence) × (length p.now.sequence ≤ 32) }
     ensures {
         elim result [
-            Ok pair ↦ specs.all_pre_els_valid pair.0 × (pair.1 ≤ 1)
+            Ok pair ↦
+                specs.all_pre_els_valid pair.0
+                × (pair.1 ≤ 1)
+                × (p.now.anchor_end ≡ false → specs.has_trailing_gap pair.0)
           | Err _ ↦ ⊤
         ]
     }
@@ -337,6 +342,7 @@ fn apply_one_absent(els: &mut Vec<El>, rule: &AbsentRule, lead: usize)
     requires after_ok { elim rule.now.after [ Some a ↦ a < 32 | None ↦ ⊤ ] }
     requires before_ok { elim rule.now.before [ Some b ↦ b < 32 | None ↦ ⊤ ] }
     ensures valid { specs.all_pre_els_valid els.new }
+    ensures trailing { specs.has_trailing_gap els.old → specs.has_trailing_gap els.new }
 {
     let bit_idx = rule.step.0;
     let mut x = 0usize;
@@ -367,6 +373,7 @@ fn apply_absent_rules(els: &mut Vec<El>, rules: &[AbsentRule], lead: usize)
         × (elim rule.before [ Some b ↦ b < 32 | None ↦ ⊤ ])
     }
     ensures valid { specs.all_pre_els_valid els.new }
+    ensures trailing { specs.has_trailing_gap els.old → specs.has_trailing_gap els.new }
 {
     let mut ri = 0usize;
     while ri < rules.len() {
@@ -400,7 +407,9 @@ fn assign_nodes(els: &mut Vec<El>) -> Result<(Vec<(usize, usize)>, usize)>
     requires { specs.all_pre_els_valid els.old }
     ensures {
         elim result [
-            Ok pair ↦ specs.layout_valid els.new pair.0 pair.1
+            Ok pair ↦
+                specs.layout_valid els.new pair.0 pair.1
+                × (specs.has_trailing_gap els.old → specs.has_trailing_gap els.new)
           | Err _ ↦ ⊤
         ]
     }
@@ -434,6 +443,7 @@ fn collect_gap_refs(
         elim result [
             Ok gap_refs ↦
                 specs.layout_valid els.new node_info.now final_node
+                × (specs.has_trailing_gap els.old → specs.has_trailing_gap els.new)
                 × ((x : ℕ) → (el : types.El) → get_elem? els.new x ≡ Some el →
                     elim el.back_ref [
                         types.BackRef.None ↦ ⊤
@@ -525,6 +535,7 @@ impl CompiledStepPattern {
     #[total]
     pub fn same(rows: &[StepRow], i: usize, j: usize, tool: bool, input: bool) -> bool
         requires { (i < length rows.now) × (j < length rows.now) }
+        ensures { result ≡ specs.same_spec rows.now i j tool input }
     {
         let k = Self::key(rows, i, tool, input);
         match (k, Self::key(rows, j, tool, input)) {
@@ -549,6 +560,7 @@ impl CompiledStepPattern {
     fn el_is_done(set: &[u64], el: &El, final_node: usize) -> bool
         requires { (final_node ≤ 512) × (length set.now ≡ (final_node + 64) / 64) }
         requires { (el.now.min ≤ el.now.cap) × (el.now.base + el.now.cap < final_node) }
+        ensures { (result ≡ true) ↔ specs.el_done_in set.now el.now }
     {
         if el.min == 0 && bit(set, el.base) {
             return true;
@@ -570,6 +582,11 @@ impl CompiledStepPattern {
         requires bounded { specs.bits_bounded set.old self.now.final_node }
         ensures same_len { length set.new ≡ length set.old }
         ensures bounded { specs.bits_bounded set.new self.now.final_node }
+        ensures exact {
+            (node : ℕ) → node ≤ self.now.final_node →
+            (specs.bitset_has set.new node ≡ true)
+            ↔ specs.close_up_to self.now (λ n. specs.bitset_has set.old n ≡ true) (length self.now.els) node
+        }
     {
         let mut x = 0usize;
         while x < self.els.len() {
@@ -598,11 +615,14 @@ impl CompiledStepPattern {
         requires row_ok { i < length rows.now }
         requires node_ok { node < self.now.final_node }
         requires refs_len { (length latest.now ≡ length self.now.gap_refs) × (length last_forbidden.now ≡ length self.now.gap_refs) }
-        ensures {
+        ensures bounded {
             elim result [
                 Some t ↦ t ≤ self.now.final_node
               | None ↦ ⊤
             ]
+        }
+        ensures exact {
+            result ≡ specs.advance_spec self.now rows.now i node latest.now last_forbidden.now
         }
     {
         let (x, k) = self.node_info[node];
@@ -671,6 +691,16 @@ impl CompiledStepPattern {
         requires next_bounded { specs.bits_bounded next.old self.now.final_node }
         ensures same_len { length next.new ≡ length next.old }
         ensures next_bounded { specs.bits_bounded next.new self.now.final_node }
+        ensures exact_bits {
+            (t : ℕ) →
+            (specs.bitset_has next.new t ≡ true)
+            ↔ ((specs.bitset_has next.old t ≡ true)
+                ⊎ specs.word_reaches self.now rows.now i wi word latest.now last_forbidden.now t)
+        }
+        ensures exact_any {
+            (result ≡ true)
+            ↔ ((t : ℕ) × specs.word_reaches self.now rows.now i wi word latest.now last_forbidden.now t)
+        }
     {
         let mut any = false;
         let mut bits = word;
@@ -703,9 +733,18 @@ impl CompiledStepPattern {
         requires cur_len { length cur.now ≡ self.now.words }
         requires refs_len { (length latest.now ≡ length self.now.gap_refs) × (length last_forbidden.now ≡ length self.now.gap_refs) }
         requires next_len { length next.old ≡ self.now.words }
-        requires next_bounded { specs.bits_bounded next.old self.now.final_node }
+        requires next_zero { (t : ℕ) → specs.bitset_has next.old t ≡ false }
         ensures same_len { length next.new ≡ length next.old }
         ensures next_bounded { specs.bits_bounded next.new self.now.final_node }
+        ensures exact_bits {
+            (t : ℕ) →
+            (specs.bitset_has next.new t ≡ true)
+            ↔ specs.cur_reaches self.now rows.now i cur.now latest.now last_forbidden.now t
+        }
+        ensures exact_any {
+            (result ≡ true)
+            ↔ ((t : ℕ) × specs.cur_reaches self.now rows.now i cur.now latest.now last_forbidden.now t)
+        }
     {
         let mut any = false;
         let mut wi = 0usize;
@@ -730,8 +769,11 @@ impl CompiledStepPattern {
         requires valid { specs.valid_compiled self.now }
         requires row_ok { (i < limit) × (limit ≤ length rows.now) }
         requires feas_len { (length feasible.now ≡ length self.now.gap_refs) × specs.all_feasible_len feasible.now limit }
+        requires feas_exact { specs.feasible_exact self.now rows.now i feasible.now }
         requires latest_len { length latest.old ≡ length self.now.gap_refs }
+        requires latest_prev { specs.latest_exact self.now rows.now (i - 1) latest.old }
         ensures latest_len { length latest.new ≡ length latest.old }
+        ensures latest_now { specs.latest_exact self.now rows.now i latest.new }
     {
         let mut r = 0usize;
         while r < self.gap_refs.len() {
@@ -751,7 +793,7 @@ impl CompiledStepPattern {
     #[total]
     fn update_feasible(
         &self,
-        row: &StepRow,
+        rows: &[StepRow],
         i: usize,
         limit: usize,
         next: &[u64],
@@ -759,13 +801,22 @@ impl CompiledStepPattern {
         last_forbidden: &mut [Option<usize>],
     )
         requires valid { specs.valid_compiled self.now }
-        requires i_ok { i < limit }
+        requires i_ok { (i < limit) × (limit ≤ length rows.now) }
         requires next_len { length next.now ≡ self.now.words }
+        requires next_exact {
+            (node : ℕ) → node ≤ self.now.final_node →
+            (specs.bitset_has next.now node ≡ true) ↔ specs.nfa_reach self.now rows.now (i + 1) node
+        }
         requires feas_len { (length feasible.old ≡ length self.now.gap_refs) × specs.all_feasible_len feasible.old limit }
+        requires feas_prev { specs.feasible_exact self.now rows.now i feasible.old }
         requires forbid_len { length last_forbidden.old ≡ length self.now.gap_refs }
+        requires forbid_prev { specs.last_forbid_exact self.now rows.now i last_forbidden.old }
         ensures feas_len { (length feasible.new ≡ length feasible.old) × specs.all_feasible_len feasible.new limit }
+        ensures feas_now { specs.feasible_exact self.now rows.now (i + 1) feasible.new }
         ensures forbid_len { length last_forbidden.new ≡ length last_forbidden.old }
+        ensures forbid_now { specs.last_forbid_exact self.now rows.now (i + 1) last_forbidden.new }
     {
+        let row = &rows[i];
         let mut ur = 0usize;
         while ur < self.gap_refs.len() {
             let gr = &self.gap_refs[ur];
@@ -787,10 +838,18 @@ impl CompiledStepPattern {
     ) -> Option<usize>
         requires valid { specs.valid_compiled self.now }
         requires limit_ok { limit ≤ length rows.now }
-        ensures {
+        ensures bounded {
             elim result [
                 Some end ↦ end ≤ limit
               | None ↦ ⊤
+            ]
+        }
+        ensures exact {
+            elim result [
+                Some end ↦
+                    specs.nfa_reach self.now rows.now end self.now.final_node
+                    × specs.nfa_reach self.now rows.now limit self.now.final_node
+              | None ↦ specs.nfa_reach self.now rows.now limit self.now.final_node → ⊥
             ]
         }
     {
@@ -826,7 +885,7 @@ impl CompiledStepPattern {
                 return None;
             }
             self.close(&mut next);
-            self.update_feasible(&rows[i], i, limit, &next, &mut feasible, &mut last_forbidden);
+            self.update_feasible(rows, i, limit, &next, &mut feasible, &mut last_forbidden);
             std::mem::swap(&mut cur, &mut next);
             if record_hist {
                 hist.extend_from_slice(&cur);
@@ -843,6 +902,7 @@ impl CompiledStepPattern {
     #[total]
     pub fn is_match(&self, rows: &[StepRow]) -> bool
         requires { specs.valid_compiled self.now }
+        ensures { (result ≡ true) ↔ specs.nfa_reach self.now rows.now (length rows.now) self.now.final_node }
     {
         let mut empty = Vec::new();
         self.simulate(rows, rows.len(), false, &mut empty).is_some()
