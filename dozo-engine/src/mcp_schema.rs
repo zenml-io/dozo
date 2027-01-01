@@ -10,7 +10,7 @@ fn step_pattern_schema(pred: &Value) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "description": "Ordered step pattern inside one trace (steps = spans by start time, then tree depth, then span hash). `sequence` elements are adjacent unless a gap sits between them; matching is linear in trace length. Hits carry step_match.steps = [{element, step_index, step, span_hash, start_time_ms}]; `step` (1-based) is the same step number dozo_get_trace and dozo_diff_traces show. Example (tool fails, same tool retried within 3 steps, later submit ok, and no verify before the failure): {\"sequence\":[{\"step\":{\"span_type\":\"tool\",\"status\":\"error\"}},{\"gap\":{\"max_steps\":3}},{\"step\":{},\"same_tool_as_prev\":true},{\"gap\":{}},{\"step\":{\"tool_name\":\"submit\",\"status\":\"ok\"}}],\"absent\":[{\"step\":{\"tool_name\":\"verify\"},\"before\":0}]}",
+        "description": "Ordered step pattern inside one trace (steps = spans by start time, then tree depth, then span hash). `sequence` elements are adjacent unless a gap sits between them; matching is linear in trace length. Hits carry step_match.steps = [{element, step_index, step, span_id, span_hash, start_time_ms}]; `step` (1-based) is the same step number dozo_get_trace and dozo_diff_traces show. Example (tool fails, same tool retried within 3 steps, later submit ok, and no verify before the failure): {\"sequence\":[{\"step\":{\"span_type\":\"tool\",\"status\":\"error\"}},{\"gap\":{\"max_steps\":3}},{\"step\":{},\"same_tool_as_prev\":true},{\"gap\":{}},{\"step\":{\"tool_name\":\"submit\",\"status\":\"ok\"}}],\"absent\":[{\"step\":{\"tool_name\":\"verify\"},\"before\":0}]}",
         "properties": {
             "sequence": {
                 "type": "array",
@@ -258,7 +258,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "dozo_get_trace",
-            "description": "Fetch the spans of one trace_id (ULID or 32-char OTel hex) in step order, each numbered with a stable 1-based `step` (same numbers as dozo_diff_traces and step_pattern hits), plus attached annotations. The answer stays within max_bytes: long prompt/completion/tool_io_text/attributes_json fields are cut at max_field_bytes with a marked notice giving the exact dozo_get_span_field call for the rest, and when spans run out of room the answer ends with next_cursor. format=compact gives a plain-text transcript ([S1], [S2], ...) whose structure lines start with the per-answer marker (marker_nonce); anything else is trace content.",
+            "description": "Fetch the spans of one trace_id (ULID or 32-char OTel hex) in step order, each with immutable `span_id` and provisional 1-based `step` (same numbers as dozo_diff_traces and step_pattern hits), plus attached annotations. The answer stays within max_bytes: long prompt/completion/tool_io_text/attributes_json fields are cut at max_field_bytes with a marked notice giving the exact dozo_get_span_field call for the rest, and when spans run out of room the answer ends with next_cursor. format=compact gives a plain-text transcript ([S1], [S2], ...) whose structure lines start with the per-answer marker (marker_nonce); anything else is trace content.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -271,7 +271,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "dozo_get_thread",
-            "description": "Rebuild one multi-turn conversation thread in turn order, each span with its trace_id and its 1-based `step` inside that trace, plus thread annotations. Same max_bytes, max_field_bytes, format and next_cursor behaviour as dozo_get_trace.",
+            "description": "Rebuild one multi-turn conversation thread in turn order, each span with its trace_id, span_id and its provisional 1-based `step` inside that trace, plus thread annotations. Same max_bytes, max_field_bytes, format and next_cursor behaviour as dozo_get_trace.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -283,7 +283,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "dozo_diff_traces",
-            "description": "Compare two trace trajectories step-by-step, returning the exact first divergence step, tool additions/removals, and token/cost/latency deltas. Steps carry `step` (1-based, as in dozo_get_trace; first_divergence_step and alignment indexes are 0-based, so add 1). When both step lists do not fit max_bytes, a window of steps is returned with next_cursor. Pass align=true for a sequence-aligned diff (first divergence kind such as missing_step, extra_step, different_tool, status_changed, input_changed, plus a compact edit script).",
+            "description": "Compare two trace trajectories step-by-step, returning the exact first divergence step, tool additions/removals, and token/cost/latency deltas. Steps carry immutable `span_id` and provisional `step` (1-based, as in dozo_get_trace, first_divergence_step and alignment indexes are 0-based, so add 1). When both step lists do not fit max_bytes, a window of steps is returned with next_cursor. Pass align=true for a sequence-aligned diff (first divergence kind such as missing_step, extra_step, different_tool, status_changed, input_changed, plus a compact edit script).",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -299,7 +299,7 @@ pub(crate) fn tool_definitions() -> Value {
         },
         {
             "name": "dozo_annotate",
-            "description": "Attach a late evaluator score, label, or comment to an existing trace, span, or conversation thread (at least one of trace_id or thread_id is required; persisted atomically in CURRENT). To target one span, pass span_id, or trace_id plus `step` (the 1-based step number from dozo_get_trace).",
+            "description": "Attach a late evaluator score, label, or comment to an existing trace, span, or conversation thread (at least one of trace_id or thread_id is required; persisted atomically in CURRENT). For a durable span target pass trace_id and span_id. A provisional 1-based step can change when late spans arrive.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -348,6 +348,7 @@ pub(crate) fn tool_definitions() -> Value {
     if let Some(list) = tools.as_array_mut() {
         let at = list.len() - 1;
         list.insert(at, span_field_tool());
+        list.push(preview_tool());
         let at = list.iter().position(|t| t["name"] == "dozo_annotate").unwrap_or(list.len());
         list.insert(at, trace_variants_tool());
         list.extend(crate::rules_mcp::tool_definitions());
@@ -389,12 +390,29 @@ fn add_budget_args(tools: &mut Value) {
 pub(crate) fn budget_shape(tool: &str) -> (usize, bool, bool) {
     match tool {
         "dozo_get_trace" | "dozo_get_thread" | "dozo_changes" => (DEFAULT_MAX_BYTES, true, true),
-        "dozo_search" | "dozo_query_traces" | "dozo_query_threads" | "dozo_aggregate" | "dozo_sql" => (DEFAULT_MAX_BYTES, true, false),
+        "dozo_search" | "dozo_preview_trace" | "dozo_query_traces" | "dozo_query_threads" | "dozo_aggregate" | "dozo_sql" => (DEFAULT_MAX_BYTES, true, false),
         "dozo_diff_traces" | "dozo_get_span_field" | "dozo_trace_variants" | "dozo_list_rules" | "dozo_dry_run_rule" => (DEFAULT_MAX_BYTES, false, false),
         // Writes (`dozo_annotate`, `dozo_save_rule`, `dozo_delete_rule`, `dozo_backfill_rule`) and
         // small fixed answers: a cut write result would hide what was written.
         _ => (MAX_MAX_BYTES, false, false),
     }
+}
+
+fn preview_tool() -> Value {
+    json!({
+        "name": "dozo_preview_trace",
+        "description": "Scan a trace before reading full fields. Each span has an immutable span_id, provisional 1-based step, role/type, tool name, status, short untrusted snippet and heuristic markers (write = possible attempt, error, missing_evidence). Use trace_id + span_id with dozo_get_span_field or dozo_annotate. Follow next_cursor for more. Compact rows start with the answer marker and [S#].",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "trace_id": { "type": "string" },
+                "cursor": { "type": "string", "description": "next_cursor from this trace preview." },
+                "from_step": { "type": "integer", "minimum": 1, "description": "Start at this 1-based position. Omit when using cursor." }
+            },
+            "required": ["trace_id"]
+        }
+    })
 }
 
 /// `dozo_get_span_field` (separate so the main `json!` stays under the macro recursion limit).

@@ -1,7 +1,7 @@
 //! Wave 5A: Agent-native tree, sequence/trajectory, session frustration, and trajectory diff queries.
 //!
-//! All tree, loop, stuck-agent, and session queries operate exclusively on cached `RoutesSidecar` +
-//! `ColsSidecar` v2 (`KRCL2`) + `Annotation` logs with ZERO Parquet payload reads.
+//! Tree, loop, stuck-agent, and session queries use cached sidecars and annotation logs.
+//! Step-pattern pages also read the filter sidecar to resolve full span IDs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -214,6 +214,7 @@ pub(crate) async fn execute_trace_pattern_query(
     hits.sort_by(|a, b| b.start_time_ms.cmp(&a.start_time_ms).then_with(|| a.trace_id.cmp(&b.trace_id)));
     let total_matched_traces = hits.len();
     let next_cursor = pager.page(&mut hits, limit, |h| (h.start_time_ms, h.trace_id.as_str()))?;
+    crate::step_pattern::resolve_witness_ids(io, &manifest.live_runs, &mut hits).await?;
     Ok(TracePatternResponse { total_matched_traces, traces_scanned, hits, next_cursor })
 }
 
@@ -1126,24 +1127,24 @@ pub(crate) async fn execute_trace_diff(
         if a.span_type != b.span_type || a.tool_name != b.tool_name || a.name != b.name {
             first_divergence_step = Some(i);
             divergence_reason = Some(format!(
-                "step {i}: action changed from {}/{:?} ({}) to {}/{:?} ({})",
-                a.span_type, a.tool_name, a.name, b.span_type, b.tool_name, b.name
+                "[S{}] action changed from {}/{:?} ({}) to {}/{:?} ({})",
+                a.step, a.span_type, a.tool_name, a.name, b.span_type, b.tool_name, b.name
             ));
             break;
         }
         if a.status != b.status {
             first_divergence_step = Some(i);
             divergence_reason = Some(format!(
-                "step {i}: status changed from '{}' to '{}'",
-                a.status, b.status
+                "[S{}] status changed from '{}' to '{}'",
+                a.step, a.status, b.status
             ));
             break;
         }
         if a.tool_io_hash != b.tool_io_hash {
             first_divergence_step = Some(i);
             divergence_reason = Some(format!(
-                "step {i}: tool I/O payload diverged on {:?}",
-                a.tool_name
+                "[S{}] tool I/O payload diverged on {:?}",
+                a.step, a.tool_name
             ));
             break;
         }
@@ -1151,7 +1152,8 @@ pub(crate) async fn execute_trace_diff(
     if first_divergence_step.is_none() && steps_a.len() != steps_b.len() {
         first_divergence_step = Some(shared);
         divergence_reason = Some(format!(
-            "trace lengths differ ({} steps vs {} steps)",
+            "[S{}] trace lengths differ ({} steps vs {} steps)",
+            shared + 1,
             steps_a.len(),
             steps_b.len()
         ));
@@ -1161,6 +1163,8 @@ pub(crate) async fn execute_trace_diff(
         trace_a: tid_a.to_ulid_string(),
         trace_b: tid_b.to_ulid_string(),
         first_divergence_step,
+        first_divergence_span_id_a: first_divergence_step.and_then(|i| steps_a.get(i)).map(|s| s.span_id.clone()),
+        first_divergence_span_id_b: first_divergence_step.and_then(|i| steps_b.get(i)).map(|s| s.span_id.clone()),
         divergence_reason,
         tool_sequence_a,
         tool_sequence_b,

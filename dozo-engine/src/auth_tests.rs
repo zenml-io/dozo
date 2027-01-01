@@ -601,6 +601,7 @@ async fn mcp_read_tools_need_read_and_writes_need_annotate_rules_or_admin() {
         ("dozo_query_traces", json!({})),
         ("dozo_query_threads", json!({})),
         ("dozo_get_trace", json!({"trace_id": "01JEZ0000000000000000000AA"})),
+        ("dozo_preview_trace", json!({"trace_id": "01JEZ0000000000000000000AA"})),
         ("dozo_get_thread", json!({"thread_id": "th-x"})),
         ("dozo_diff_traces", json!({"trace_a": "01JEZ0000000000000000000AA", "trace_b": "01JEZ0000000000000000000AB"})),
         ("dozo_trace_variants", json!({"sequence_by": "name", "collapse_repeats": true})),

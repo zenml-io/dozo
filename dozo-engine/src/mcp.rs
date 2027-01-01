@@ -52,7 +52,7 @@ fn to_value(v: impl serde::Serialize) -> Result<Value, String> {
 
 async fn execute_tool(engine: &Dozo, name: &str, mut args: Value, access: McpAccess) -> Result<String, ToolCallErr> {
     const TOOLS: &[&str] = &[
-        "dozo_stats", "dozo_search", "dozo_aggregate", "dozo_query_traces", "dozo_query_threads", "dozo_get_trace", "dozo_get_thread",
+        "dozo_stats", "dozo_search", "dozo_aggregate", "dozo_query_traces", "dozo_query_threads", "dozo_get_trace", "dozo_preview_trace", "dozo_get_thread",
         "dozo_get_span_field", "dozo_diff_traces", "dozo_trace_variants", "dozo_annotate", "dozo_changes", "dozo_duckdb_view_sql",
         "dozo_list_rules", "dozo_dry_run_rule", "dozo_save_rule", "dozo_delete_rule", "dozo_backfill_rule",
         #[cfg(feature = "sql")]
@@ -72,6 +72,7 @@ async fn execute_tool(engine: &Dozo, name: &str, mut args: Value, access: McpAcc
         "dozo_query_threads" => crate::mcp_lists::query_threads(engine, args, b).await,
         "dozo_changes" => crate::mcp_spans::changes(engine, args, b).await,
         "dozo_get_trace" => crate::mcp_spans::get_trace(engine, args, b).await,
+        "dozo_preview_trace" => crate::preview::tool(engine, args, b).await,
         "dozo_get_thread" => crate::mcp_spans::get_thread(engine, args, b).await,
         "dozo_diff_traces" => crate::mcp_diff::diff(engine, args, b).await,
         "dozo_trace_variants" => crate::mcp_lists::variants(engine, args, b).await,
@@ -122,7 +123,8 @@ async fn duckdb_view_sql(engine: &Dozo, args: &Value, access: McpAccess, max_byt
     Err(format!("the view SQL answer is {} bytes, more than max_bytes {max_bytes}; raise max_bytes to at least {} (limit {MAX_MAX_BYTES})", text.len(), text.len()))
 }
 
-/// Handle one MCP JSON-RPC 2.0 request object (with writes enabled; used by `--mcp-stdio` and tests).
+/// Handle a trusted local MCP request with admin access, as in `--mcp-stdio`.
+/// For remote callers, verify their role and use [`handle_rpc_value_with_access`].
 pub async fn handle_rpc_value(engine: &Dozo, req: Value) -> Option<Value> {
     handle_rpc_value_with_auth(engine, req, true).await
 }

@@ -36,7 +36,7 @@ pub struct TraceDiffRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TraceStepSummary {
     pub step_index: usize,
-    /// 1-based step number (`step_index + 1`) in the fixed order of `step_order.rs`.
+    /// Provisional 1-based step number (`step_index + 1`) in this snapshot.
     pub step: u32,
     pub span_id: String,
     pub agent: String,
@@ -56,7 +56,13 @@ pub struct TraceStepSummary {
 pub struct TraceDiffResponse {
     pub trace_a: String,
     pub trace_b: String,
+    /// Zero-based positional index in each trace, even when alignment is requested.
     pub first_divergence_step: Option<usize>,
+    /// Durable anchors at the positional divergence. Absent for a side that ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_divergence_span_id_a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_divergence_span_id_b: Option<String>,
     pub divergence_reason: Option<String>,
     pub tool_sequence_a: Vec<String>,
     pub tool_sequence_b: Vec<String>,
@@ -100,6 +106,12 @@ pub struct AlignDivergence {
     pub index_a: usize,
     /// Position in B (equals `steps_b` when B ended first).
     pub index_b: usize,
+    /// The actual divergent spans. An insertion has no A span and a deletion
+    /// has no B span, even when the index points at a later matching step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id_a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id_b: Option<String>,
     /// `missing_step` (A has a step B lacks), `extra_step` (B has a step A lacks),
     /// `different_tool`, `different_step`, `status_changed`, `input_changed`, or `prompt_changed`.
     pub kind: String,
@@ -341,7 +353,14 @@ pub(crate) fn align_steps(
             "delete" => ("missing_step", format!("B is missing {} from A", describe(&a[ia])), ib),
             _ => ("extra_step", format!("B has an extra {}", describe(&b[ib])), ib),
         };
-        AlignDivergence { index_a: ia, index_b, kind: kind.to_string(), detail }
+        AlignDivergence {
+            index_a: ia,
+            index_b,
+            span_id_a: op.a_start.map(|i| a[i].span_id.clone()),
+            span_id_b: (op.b_start.is_some() || replaced).then(|| b[index_b].span_id.clone()),
+            kind: kind.to_string(),
+            detail,
+        }
     });
 
     let edit_script_truncated = ops.len() > MAX_EDIT_SCRIPT_OPS;

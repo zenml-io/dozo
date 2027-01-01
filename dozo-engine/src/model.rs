@@ -779,7 +779,7 @@ impl<'de> Deserialize<'de> for ExportRequest {
     }
 }
 
-pub use crate::span_wire::SpanDetailWireOut;
+pub use crate::span_wire::{SpanDetailWireOut, TraceRow};
 
 /// Narrow trace span wire representation using ULID strings for `trace_id`/`span_id`/`parent_span_id`.
 #[derive(Clone, Debug, Serialize, Deserialize)]

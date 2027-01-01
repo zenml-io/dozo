@@ -1,5 +1,8 @@
-//! Exercise the wire boundary of the public ATIF codec.
-use dozo_engine::atif::{decode_trajectories, encode_trajectories};
+//! Exercise the wire boundary of the public ATIF codec, including live replay.
+use std::sync::Arc;
+
+use dozo_engine::atif::{decode_trajectories, encode_trajectories, trace_id};
+use dozo_engine::{Config, Dozo};
 use serde_json::{Value, json};
 
 fn bytes(rows: &[Value]) -> Vec<u8> {
@@ -125,4 +128,66 @@ fn bounded_delta_inheritance_includes_empty_forks() {
     }
     assert!(decode_trajectories(&bytes(&doc[..doc.len() - 1]), 1).is_ok());
     assert!(decode_trajectories(&bytes(&doc), 1).is_err());
+}
+
+#[tokio::test]
+async fn live_marker_waits_for_declaration_without_losing_its_content_position() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = Config {
+        data_dir: Some(temp.path().into()),
+        auto_compact_wal_runs: 0,
+        ..Default::default()
+    };
+    let engine = Arc::new(Dozo::open(config.clone()).await.unwrap());
+    let prefix = [
+        json!({"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}),
+        json!({"type":"event","trajectory_id":"t","event":{"event_id":"e1",
+            "timestamp":"2026-10-30T18:00:00Z","response_id":"reply","step":{"source":"agent",
+                "content":[{"text":"before"},{"action_id":"later"},{"text":"after"}]}}}),
+    ];
+    engine.ingest_atif(bytes(&prefix)).await.unwrap();
+    let spans = engine
+        .trace_steps(trace_id("t"))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|step| step.span)
+        .collect::<Vec<_>>();
+    let partial = exported(&spans);
+    assert_eq!(
+        partial[2]["step"]["content"],
+        json!([
+        {"type":"text","text":"before"},{"type":"text","text":"after"}])
+    );
+    engine.shutdown().await;
+    drop(engine);
+
+    let engine = Arc::new(Dozo::open(config).await.unwrap());
+    let declaration = [
+        json!({"type":"event","trajectory_id":"t","event":{"event_id":"e2",
+        "timestamp":"2026-10-30T18:00:01Z","response_id":"reply",
+        "action":{"action_id":"later","name":"write"}}}),
+    ];
+    engine.ingest_atif(bytes(&declaration)).await.unwrap();
+    let complete = engine
+        .trace_steps(trace_id("t"))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|step| step.span)
+        .collect::<Vec<_>>();
+    let result = exported(&complete);
+    assert_eq!(
+        result[2]["step"]["content"],
+        json!([{"type":"text","text":"before"},
+        {"type":"action","action_id":"later"},{"type":"text","text":"after"}])
+    );
+    assert_eq!(result[2]["step"]["actions"][0]["action_id"], "later");
+    let wrong_step = [
+        json!({"type":"event","trajectory_id":"t","event":{"event_id":"e3",
+        "timestamp":"2026-10-30T18:00:02Z","response_id":"other",
+        "step":{"source":"agent","content":[{"action_id":"later"}]}}}),
+    ];
+    assert!(engine.ingest_atif(bytes(&wrong_step)).await.is_err());
+    engine.shutdown().await;
 }

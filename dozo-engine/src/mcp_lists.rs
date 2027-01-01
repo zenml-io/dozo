@@ -215,8 +215,12 @@ impl Dozo {
     }
 }
 
-fn trace_hit_row(h: &TracePatternHit) -> String {
-    let steps = h.step_match.as_ref().map(|m| m.steps.iter().map(|s| format!("S{}", s.step)).collect::<Vec<_>>().join(",")).unwrap_or_default();
+fn anchors(steps: &[crate::MatchedStep], nonce: &str) -> String {
+    steps.iter().map(|s| format!("#{nonce}[S{}]={}", s.step, s.span_id)).collect::<Vec<_>>().join(",")
+}
+
+fn trace_hit_row(h: &TracePatternHit, nonce: &str) -> String {
+    let steps = h.step_match.as_ref().map(|m| anchors(&m.steps, nonce)).unwrap_or_default();
     row(&[
         h.trace_id.clone(), h.thread_id.clone(), h.root_agent.clone(), h.root_status.clone(), h.start_time_ms.to_string(),
         h.end_time_ms.to_string(), h.span_count.to_string(), opt(h.has_root), h.max_depth.to_string(), opt(h.max_handoff_depth),
@@ -231,7 +235,31 @@ const TRACE_HIT_COLS: [&str; 17] = [
     "steps", "annotations",
 ];
 
-/// `dozo_query_traces` within the budget; `step_match.steps[].step` are stable step numbers.
+/// A large witness can fill a whole page. Keep complete (step, span_id) pairs, never part of
+/// an ID. The normal list fallback shortens arbitrary strings, so handle this case first.
+fn witness_stub(hit: &TracePatternHit, steps: &[crate::MatchedStep], room: usize, nonce: &str, format: Format) -> ToolResult {
+    let render = |n: usize| {
+        let notice = format!("[#{nonce} omitted other fields and {} steps, raise max_bytes]", steps.len() - n);
+        match format {
+            Format::Json => json!({
+                "trace_id": hit.trace_id,
+                "step_match": {"steps": steps[..n]},
+                "omitted": notice,
+            }).to_string(),
+            Format::Compact => {
+                let mut cells = vec![String::new(); TRACE_HIT_COLS.len()];
+                cells[0] = hit.trace_id.clone();
+                cells[15] = anchors(&steps[..n], nonce);
+                cells[16] = notice;
+                row(&cells)
+            }
+        }
+    };
+    fit_prefix(room, steps.len(), render).map(|(_, text)| text)
+        .ok_or_else(|| "raise max_bytes to show the first step-pattern witness".to_string())
+}
+
+/// `dozo_query_traces` keeps a durable span ID alongside every provisional step number.
 pub(crate) async fn query_traces(engine: &Dozo, args: Value, b: Budget) -> ToolResult {
     let req: TracePatternQuery = parse_args("dozo_query_traces", args)?;
     let (resp, now_ms) = engine.query_traces_now(&req).await.map_err(err)?;
@@ -257,17 +285,25 @@ pub(crate) async fn query_traces(engine: &Dozo, args: Value, b: Budget) -> ToolR
             cols_line(&nonce, &TRACE_HIT_COLS)
         ),
     };
-    let items = hits
+    let mut items: Vec<String> = hits
         .iter()
         .map(|h| match b.format {
             Format::Json => serde_json::to_string(h).unwrap_or_default(),
-            Format::Compact => trace_hit_row(h),
+            Format::Compact => trace_hit_row(h, &nonce),
         })
         .collect();
     let foot = |k: usize| match b.format {
         Format::Json => json_foot(json!({"hit_count": k, "next_cursor": next(k)})),
         Format::Compact => end_line(&nonce, "hits", k, &next(k)),
     };
+    if let Some(h) = hits.first()
+        && let Some(m) = h.step_match.as_ref().filter(|m| !m.steps.is_empty())
+    {
+        let room = b.max_bytes.saturating_sub(head_text.len() + foot(1).len());
+        if items[0].len() > room {
+            items[0] = witness_stub(h, &m.steps, room, &nonce, b.format)?;
+        }
+    }
     list_page(b, &nonce, &head_text, items, Keep { fields: &["trace_id"], cells: 1 }, &foot)
 }
 

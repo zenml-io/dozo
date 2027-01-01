@@ -317,6 +317,80 @@ fn run(tid: u128, steps: &[(Option<&str>, &str, &str)]) -> Vec<Span> {
 }
 
 #[tokio::test]
+async fn off_page_divergence_keeps_both_span_anchors_within_the_mcp_budget() {
+    let e = Dozo::open_in_memory(Config::default()).await.unwrap();
+    let specs = [(Some("search"), "ok", "q"); 33];
+    let mut spans = run(71, &specs);
+    let mut fail = run(72, &specs);
+    fail[24].status = "error".into();
+    fail[24].cost_usd = 0.012345678912345;
+    fail[24].input_tokens = 105_800;
+    fail[24].output_tokens = 15_000;
+    fail[24].end_time_ms += 9_000_000;
+    let id_a = spans[24].span_id.to_ulid_string();
+    let id_b = fail[24].span_id.to_ulid_string();
+    spans.extend(fail);
+    e.ingest(SpanBatch { batch_id: None, spans }).await.unwrap();
+    let (a, b) = (TraceId(71).to_ulid_string(), TraceId(72).to_ulid_string());
+    for align in [false, true] {
+        for max_bytes in [4096, 1024] {
+            let args = json!({"trace_a":a,"trace_b":b,"align":align,"max_bytes":max_bytes});
+            let resp = handle_rpc_value(&e, json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "dozo_diff_traces", "arguments": args}
+            })).await.unwrap();
+            let answer = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert_eq!(resp["result"]["isError"], false, "{answer}");
+            assert!(answer.len() <= max_bytes);
+            let body: Value = serde_json::from_str(answer).unwrap();
+            assert!(body["next_cursor"].is_string());
+            assert!(body.get("error").is_none(), "{answer}");
+            for (key, id) in [("steps_a", 71_000), ("steps_b", 72_000)] {
+                assert_eq!(body[key][0]["span_id"], SpanId(id).to_ulid_string());
+                assert_eq!(body[key][0]["step"], 1);
+                assert!(body[key][0].get("error").is_none(), "{answer}");
+            }
+            assert_eq!(body["first_divergence_step"], 24);
+            assert_eq!(body["first_divergence_span_id_a"], id_a);
+            assert_eq!(body["first_divergence_span_id_b"], id_b);
+            if max_bytes == 4096 {
+                assert!(body["divergence_reason"].as_str().unwrap().starts_with("[S25]"));
+            }
+            if align {
+                let d = &body["alignment"]["first_divergence"];
+                assert_eq!(d["span_id_a"], id_a);
+                assert_eq!(d["span_id_b"], id_b);
+            }
+        }
+    }
+    e.shutdown().await;
+}
+
+#[tokio::test]
+async fn diff_after_the_end_of_a_trace_anchors_only_the_existing_span() {
+    let e = Dozo::open_in_memory(Config::default()).await.unwrap();
+    let mut spans = run(71, &[]);
+    let long = run(72, &[(Some("submit"), "ok", "done")]);
+    let id = long[1].span_id.to_ulid_string();
+    spans.extend(long);
+    e.ingest(SpanBatch { batch_id: None, spans }).await.unwrap();
+    let req = TraceDiffRequest {
+        trace_a: TraceId(71).to_ulid_string(),
+        trace_b: TraceId(72).to_ulid_string(),
+        align: true,
+    };
+    let body = serde_json::to_value(e.diff_traces(&req).await.unwrap()).unwrap();
+    assert_eq!(body["first_divergence_step"], 1);
+    assert!(body["divergence_reason"].as_str().unwrap().starts_with("[S2]"));
+    assert!(body.get("first_divergence_span_id_a").is_none());
+    assert_eq!(body["first_divergence_span_id_b"], id);
+    let d = &body["alignment"]["first_divergence"];
+    assert!(d.get("span_id_a").is_none());
+    assert_eq!(d["span_id_b"], id);
+    e.shutdown().await;
+}
+
+#[tokio::test]
 async fn diff_endpoint_aligns_a_passing_and_a_failing_run() {
     let mut cfg = Config::default();
     cfg.auto_compact_wal_runs = 0;
@@ -333,6 +407,8 @@ async fn diff_endpoint_aligns_a_passing_and_a_failing_run() {
     let r = e.diff_traces(&plain).await.unwrap();
     assert!(r.alignment.is_none());
     assert_eq!(r.first_divergence_step, Some(3)); // positional diff: verify vs submit
+    assert_eq!(r.first_divergence_span_id_a.as_ref(), Some(&r.steps_a[3].span_id));
+    assert_eq!(r.first_divergence_span_id_b.as_ref(), Some(&r.steps_b[3].span_id));
     assert!(serde_json::to_value(&r).unwrap().get("alignment").is_none());
 
     let aligned: TraceDiffRequest = serde_json::from_value(json!({"trace_a": a, "trace_b": b, "align": true})).unwrap();
@@ -340,6 +416,9 @@ async fn diff_endpoint_aligns_a_passing_and_a_failing_run() {
         let r = e.diff_traces(&aligned).await.unwrap();
         let al = r.alignment.expect("alignment");
         assert_eq!(divergence(&al), (3, 3, "missing_step".to_string()), "{layout}");
+        let d = al.first_divergence.as_ref().unwrap();
+        assert_eq!(d.span_id_a.as_ref(), Some(&r.steps_a[3].span_id));
+        assert!(d.span_id_b.is_none(), "submit is not the missing verify span");
         assert_eq!(al.aligned_prefix_len, 3, "{layout}");
         assert_eq!((al.steps_a, al.steps_b, al.aligned_steps, al.changed_steps, al.deleted_steps, al.inserted_steps), (5, 4, 4, 1, 1, 0));
         assert_eq!(
@@ -366,6 +445,13 @@ async fn diff_endpoint_aligns_a_passing_and_a_failing_run() {
     assert_eq!(body["alignment"]["first_divergence"]["kind"], "missing_step");
     assert_eq!(body["alignment"]["algorithm"], "lcs");
     assert_eq!(body["alignment"]["edit_script"][1], json!({"op": "delete", "a_start": 3, "len": 1}));
+
+    let reversed = TraceDiffRequest { trace_a: b.clone(), trace_b: a.clone(), align: true };
+    let r = e.diff_traces(&reversed).await.unwrap();
+    let d = r.alignment.unwrap().first_divergence.unwrap();
+    assert_eq!(d.kind, "extra_step");
+    assert!(d.span_id_a.is_none());
+    assert_eq!(d.span_id_b.as_ref(), Some(&r.steps_b[3].span_id));
 
     // End-to-end prompt-only divergence through `diff_traces`.
     let mut prompt_diff = run(73, &[(None, "ok", ""), (Some("search"), "ok", "q"), (Some("verify"), "ok", "v"), (Some("submit"), "ok", "s")]);

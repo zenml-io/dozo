@@ -1,4 +1,5 @@
-//! The one fixed step order for the spans of a trace, and the 1-based step numbers it gives.
+//! The step order of a trace and its provisional 1-based step numbers. A late span can change
+//! these numbers. Use (trace_id, span_id) for durable references.
 //!
 //! Order: `traj_span::step_sort_key` (`start_time_ms`, then tree depth so a parent comes before
 //! its child inside one millisecond, then `span_hash`, the BLAKE3 prefix of the span id that the
@@ -6,8 +7,7 @@
 //! same before and after compaction and on every read-only replica. `POST /v1/traces/diff`
 //! (`step_index` = step - 1), `POST /v1/traces/query` step patterns (`step_match`), and the MCP
 //! tools (`dozo_get_trace`, `dozo_get_thread`, `dozo_annotate` with `step`) all use this order.
-//! Step patterns read sidecars, which hold only the hash, so two spans of one trace with the same
-//! start, depth and 64-bit hash (practically never) could be numbered apart there.
+//! Pattern matching uses the hashes in `cols`; the filter sidecar supplies the returned IDs.
 
 use std::collections::{HashMap, HashSet};
 
@@ -98,48 +98,72 @@ impl PartialOrd for StepKey {
     }
 }
 
-/// Step keys of the spans of one trace (any input order).
-pub(crate) fn step_keys(spans: &[Span]) -> Vec<StepKey> {
-    keys_of(&spans.iter().collect::<Vec<_>>())
+/// The same parent links and start times are available in full and projected trace rows.
+pub(crate) type StepFields = (SpanId, Option<SpanId>, i64);
+
+fn fields(s: &Span) -> StepFields {
+    (s.span_id, s.parent_span_id, s.start_time_ms)
 }
 
-fn keys_of(spans: &[&Span]) -> Vec<StepKey> {
-    let mut id_to_idx: HashMap<SpanId, usize> = HashMap::with_capacity(spans.len());
-    for (i, s) in spans.iter().enumerate() {
-        id_to_idx.entry(s.span_id).or_insert(i);
+/// Step keys for one trace, aligned with the input rows.
+fn keys_of(rows: impl Iterator<Item = StepFields>) -> Vec<StepKey> {
+    let rows: Vec<_> = rows.collect();
+    let mut id_to_idx = HashMap::with_capacity(rows.len());
+    for (i, &(id, _, _)) in rows.iter().enumerate() {
+        id_to_idx.entry(id).or_insert(i);
     }
-    let parent: Vec<Option<usize>> = spans
+    let parent: Vec<_> = rows
         .iter()
         .enumerate()
-        .map(|(i, s)| s.parent_span_id.and_then(|p| id_to_idx.get(&p).copied()).filter(|&p| p != i))
+        .map(|(i, (_, p, _))| p.and_then(|id| id_to_idx.get(&id).copied()).filter(|&j| j != i))
         .collect();
-    let is_root: Vec<bool> = spans.iter().map(|s| s.parent_span_id.is_none()).collect();
-    let hashes: Vec<u64> = spans.iter().map(|s| hash_span_id64(s.span_id)).collect();
-    let depths = tree_depths(&parent, &is_root);
-    spans
-        .iter()
-        .zip(depths)
-        .zip(hashes)
-        .map(|((s, d), hash)| StepKey {
-            start_ms: s.start_time_ms,
+    let is_root: Vec<bool> = rows.iter().map(|(_, p, _)| p.is_none()).collect();
+    rows.into_iter()
+        .zip(tree_depths(&parent, &is_root))
+        .map(|((id, _, start_ms), d)| StepKey {
+            start_ms,
             depth: u32::try_from(d).unwrap_or(u32::MAX),
-            hash,
-            span: s.span_id.0,
+            hash: hash_span_id64(id),
+            span: id.0,
         })
         .collect()
 }
 
-/// One span of a trace with its step number.
-pub(crate) struct Step {
+/// Preserve the HTTP trace's historical (start time, span ID) order while attaching the same
+/// 1-based step numbers as the preview, MCP and diff, even when a child sorts before its parent.
+pub(crate) fn positions(rows: impl Iterator<Item = StepFields>) -> Vec<u32> {
+    let keys = keys_of(rows);
+    let mut indices: Vec<_> = (0..keys.len()).collect();
+    indices.sort_unstable_by_key(|&i| keys[i]);
+    let mut positions = vec![0; keys.len()];
+    for (n, i) in indices.into_iter().enumerate() {
+        positions[i] = u32::try_from(n + 1).unwrap_or(u32::MAX);
+    }
+    positions
+}
+
+/// One full span numbered in the current snapshot. Use `span.span_id` and
+/// `span.trace_id` for durable references. A late span can change the step.
+#[derive(Clone, Debug)]
+pub struct Step {
     /// 1-based position in step order.
     pub step: u32,
-    pub key: StepKey,
+    pub(crate) key: StepKey,
     pub span: Span,
+}
+
+impl crate::Dozo {
+    /// Full trace in canonical step order, with the same 1-based positions as
+    /// previews, pattern witnesses, diffs and MCP. For a small first page
+    /// use [`Self::preview_trace`].
+    pub async fn trace_steps(&self, trace_id: crate::TraceId) -> crate::Result<Vec<Step>> {
+        self.query_trace_detail(trace_id).await.map(into_steps)
+    }
 }
 
 /// The spans of one trace in step order, numbered from 1.
 pub(crate) fn into_steps(spans: Vec<Span>) -> Vec<Step> {
-    let keys = step_keys(&spans);
+    let keys = keys_of(spans.iter().map(fields));
     let mut rows: Vec<(StepKey, Span)> = keys.into_iter().zip(spans).collect();
     rows.sort_by_key(|(k, _)| *k);
     rows.into_iter()
@@ -148,21 +172,51 @@ pub(crate) fn into_steps(spans: Vec<Span>) -> Vec<Step> {
         .collect()
 }
 
-/// `(trace_id, span_id) -> step` for spans from any number of traces: each trace is numbered on
-/// its own over the spans given.
-pub(crate) fn step_numbers(spans: &[Span]) -> HashMap<(u128, u128), u32> {
-    let mut by_trace: HashMap<u128, Vec<usize>> = HashMap::new();
-    for (i, s) in spans.iter().enumerate() {
-        by_trace.entry(s.trace_id.0).or_default().push(i);
+/// One start position in a trace's step order, shared by full MCP reads and trace previews.
+/// An opaque key resumes after the last returned span even if an earlier span arrives later.
+pub(crate) struct StepPage<'a> {
+    pub rest: &'a [Step],
+    query: [u8; 16],
+}
+
+impl<'a> StepPage<'a> {
+    pub fn new(
+        steps: &'a [Step],
+        query: &impl serde::Serialize,
+        cursor: Option<&str>,
+        from_step: Option<u32>,
+    ) -> crate::Result<Self> {
+        use crate::cursor::{self, CursorKind, CursorPos};
+        let query = cursor::query_hash(CursorKind::TraceSteps, query)?;
+        let start = match (cursor.filter(|c| !c.is_empty()), from_step) {
+            (Some(_), Some(_)) => return Err(crate::DozoError::InvalidInput("pass either cursor or from_step, not both".into())),
+            (Some(c), None) => match cursor::decode(CursorKind::TraceSteps, query, c)?.0 {
+                CursorPos::Span { a, b, c, span, .. } => {
+                    // A late parent can change the anchor's depth. Fall back to the
+                    // saved sort key only if the span itself has disappeared.
+                    if let Some(i) = steps.iter().position(|s| s.key.span == span) {
+                        i + 1
+                    } else {
+                        let after = (a, b, c, span);
+                        steps.partition_point(|s| (s.key.start_ms, i64::from(s.key.depth), s.key.hash, s.key.span) <= after)
+                    }
+                }
+                _ => return Err(cursor::wrong_position()),
+            },
+            (None, Some(0)) => return Err(crate::DozoError::InvalidInput("from_step is 1-based, for example 1".into())),
+            (None, Some(n)) => (n as usize - 1).min(steps.len()),
+            (None, None) => 0,
+        };
+        Ok(Self { rest: &steps[start..], query })
     }
-    let mut out = HashMap::with_capacity(spans.len());
-    for (trace, idx) in by_trace {
-        let group: Vec<&Span> = idx.iter().map(|&i| &spans[i]).collect();
-        let mut keys = keys_of(&group);
-        keys.sort();
-        for (i, k) in keys.into_iter().enumerate() {
-            out.insert((trace, k.span), u32::try_from(i + 1).unwrap_or(u32::MAX));
+
+    pub fn next_after(&self, k: usize) -> crate::Result<Option<String>> {
+        use crate::cursor::{self, CursorKind, CursorPos};
+        if k == 0 || k >= self.rest.len() {
+            return Ok(None);
         }
+        let key = self.rest[k - 1].key;
+        let pos = CursorPos::Span { a: key.start_ms, b: i64::from(key.depth), c: key.hash, span: key.span, trace: 0 };
+        cursor::encode(CursorKind::TraceSteps, self.query, 0, pos).map(Some)
     }
-    out
 }

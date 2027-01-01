@@ -1,8 +1,30 @@
-//! Dozo — S3-backed storage and query engine for AI agent traces.
+//! Embed Dozo in a Tokio application. [`engine`] opens a writer or replica.
+//! [`model`] defines typed rows and requests, [`wire`] decodes JSON and OTLP,
+//! and [`atif`] maps ATIF v2 trajectories to spans. [`preview`] and [`export`]
+//! work without an HTTP listener. [`server`] and [`mcp`] expose the same engine
+//! to remote callers.
 //!
-//! Public API surface is intentionally narrow and deep: callers interact with [`Dozo`],
-//! typed domain rows, and boundary decoders without touching S3 keys, Parquet layouts,
-//! or manifest internals.
+//! ```no_run
+//! use std::sync::Arc;
+//! use dozo_engine::{Config, Dozo, ExportFormat, ExportRequest, PreviewOptions, Result, atif};
+//!
+//! # async fn example(document: Vec<u8>) -> Result<()> {
+//! let engine = Arc::new(Dozo::open(Config {
+//!     data_dir: Some("./traces".into()),
+//!     ..Config::default()
+//! }).await?);
+//! engine.ingest_atif(document).await?;
+//! let id = atif::trace_id("trajectory-1");
+//! let page = engine.preview_trace(id, &PreviewOptions::default()).await?;
+//! for row in page.spans {
+//!     println!("[S{}] {} {}", row.step, row.span_id, row.status);
+//! }
+//! let request = ExportRequest::for_traces([id], ExportFormat::Atif2);
+//! let document = engine.export_page(&request).await?.bytes;
+//! engine.shutdown().await;
+//! # Ok(())
+//! # }
+//! ```
 
 mod access_log;
 pub mod atif;
@@ -44,6 +66,7 @@ mod paged_search;
 mod pagesize;
 mod attr_cmp;
 mod attr_metrics;
+pub mod preview;
 mod promoted_view;
 mod promoted_attrs;
 mod span_parquet;
@@ -179,6 +202,8 @@ mod trace_align_tests;
 mod variants_tests;
 
 pub use atif_ingest::AtifReceipt;
+pub use step_order::Step as TraceStep;
+pub use preview::{PreviewMarker, PreviewOptions, PreviewSpan, TracePreview};
 pub use changes::{ChangeRow, ChangesRequest, ChangesResponse};
 pub use cursor::SampleSpec;
 pub use variants::{
