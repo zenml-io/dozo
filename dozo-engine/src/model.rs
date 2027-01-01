@@ -116,7 +116,7 @@ impl SpanId {
 pub struct ThreadId(pub String);
 
 /// Canonical AI agent span matching the frozen Phase 1 generator and oracle schema.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Span {
     pub trace_id: TraceId,
     pub span_id: SpanId,
@@ -696,49 +696,76 @@ pub enum ExportFormat {
     #[default]
     Jsonl,
     Parquet,
+    /// A consolidated ATIF v2.0 document, reconstructed from imported spans.
+    Atif2,
 }
 
 /// Request payload for `POST /v1/export` (turn search hits or trace IDs into an eval dataset).
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug)]
 pub struct ExportRequest {
-    #[serde(default)]
     pub q: Option<String>,
-    #[serde(default)]
     pub trace_ids: Vec<String>,
-    #[serde(default)]
     pub format: ExportFormat,
-    #[serde(default = "default_export_limit")]
+    /// Traces per page (default 500, maximum 2,000).
     pub limit: usize,
-    /// Paging: `""` starts a paged export; then pass back `X-Dozo-Next-Cursor`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Send `""` for the first page, then pass back `X-Dozo-Next-Cursor`.
+    /// ATIF exports are always paged.
     pub cursor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<crate::cursor::SampleSpec>,
     /// True when JSON explicitly sent `"trace_ids": [...]`, so `"trace_ids": []` exports 0 traces
     /// instead of falling back to all live traces.
-    #[serde(skip)]
     pub(crate) trace_ids_explicit: bool,
+}
+
+impl Default for ExportRequest {
+    fn default() -> Self {
+        Self {
+            q: None,
+            trace_ids: Vec::new(),
+            format: ExportFormat::default(),
+            limit: default_export_limit(),
+            cursor: None,
+            sample: None,
+            trace_ids_explicit: false,
+        }
+    }
+}
+
+/// Borrow strings and IDs when writing, own them when reading. An omitted ID list
+/// and an explicitly empty one must keep their different meanings on a round trip.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportFields<S, Ids> {
+    q: Option<S>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_ids: Option<Ids>,
+    #[serde(default)]
+    format: ExportFormat,
+    #[serde(default = "default_export_limit")]
+    limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<S>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sample: Option<crate::cursor::SampleSpec>,
+}
+
+impl Serialize for ExportRequest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        ExportFields {
+            q: self.q.as_deref(),
+            trace_ids: (self.trace_ids_explicit || !self.trace_ids.is_empty()).then_some(&self.trace_ids),
+            format: self.format,
+            limit: self.limit,
+            cursor: self.cursor.as_deref(),
+            sample: self.sample,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl<'de> Deserialize<'de> for ExportRequest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct RawExportRequest {
-            #[serde(default)]
-            q: Option<String>,
-            #[serde(default)]
-            trace_ids: Option<Vec<String>>,
-            #[serde(default)]
-            format: ExportFormat,
-            #[serde(default = "default_export_limit")]
-            limit: usize,
-            #[serde(default)]
-            cursor: Option<String>,
-            #[serde(default)]
-            sample: Option<crate::cursor::SampleSpec>,
-        }
-        let raw = RawExportRequest::deserialize(deserializer)?;
+        let raw = ExportFields::<String, Vec<String>>::deserialize(deserializer)?;
         let trace_ids_explicit = raw.trace_ids.is_some();
         Ok(Self {
             q: raw.q,
@@ -752,7 +779,7 @@ impl<'de> Deserialize<'de> for ExportRequest {
     }
 }
 
-pub use crate::span_wire::SpanDetailWireOut;
+pub use crate::span_wire::{SpanDetailWireOut, TraceRow};
 
 /// Narrow trace span wire representation using ULID strings for `trace_id`/`span_id`/`parent_span_id`.
 #[derive(Clone, Debug, Serialize, Deserialize)]

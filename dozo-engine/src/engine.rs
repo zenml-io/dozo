@@ -5103,11 +5103,11 @@ mod tests {
         .await
         .is_none());
 
-        // tools/list returns all 18 tools (13 core + 5 saved-rule tools), plus `dozo_sql` in `sql` builds
+        // tools/list returns all 19 tools (14 core + 5 saved-rule tools), plus `dozo_sql` in `sql` builds
         let list = handle_rpc_value(&engine, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), if cfg!(feature = "sql") { 19 } else { 18 });
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), if cfg!(feature = "sql") { 20 } else { 19 });
 
         // tools/call -> dozo_annotate -> dozo_search with score filter -> dozo_get_trace!
         let ann = handle_rpc_value(

@@ -81,10 +81,11 @@ jobs:
           enable-cache: true
       - name: Sync dependencies
         run: uv sync --extra dev --frozen
-      - name: Check `POST /v1/sql` answers match DuckDB 2.0.1 on the same live runs
+      - name: Check SQL, ATIF, preview, and search against DuckDB on the same live runs
         env:
           DOZO_SQL_BIN: dozo-engine/target/debug/dozo
-        run: uv run pytest tests/test_sql_duckdb_parity.py -v
+          DOZO_BIN: dozo-engine/target/debug/dozo
+        run: uv run pytest tests/test_sql_duckdb_parity.py tests/test_atif_preview_parity.py -v
 
   formal-model:
     name: TLA+ model check (`DozoManifestProtocol${{ matrix.config }}.cfg`)

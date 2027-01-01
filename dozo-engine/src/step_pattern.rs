@@ -17,13 +17,14 @@
 //! reference across a gap is answered from a per-element map of "latest feasible position per
 //! value", which is exact because every gap constraint is a lower bound on that position.
 //!
-//! Everything here reads only the `routes`/`cols` sidecars: zero Parquet reads.
+//! Matching reads only `routes` and `cols`. The filter sidecar supplies full IDs for witnesses
+//! on the returned page, with no Parquet payload reads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{DozoError, Result, SpanPredicate};
+use crate::model::{DozoError, Result, SpanId, SpanPredicate, TraceId, TracePatternHit};
 use crate::traj_span::{pred_matches, CompactSpanRef, LoadedRun, SpanView, StepAttrs};
 
 /// Maximum number of elements in `sequence`.
@@ -128,9 +129,62 @@ pub struct MatchedStep {
     /// `POST /v1/traces/diff` give this span (see `step_order.rs`).
     #[serde(default)]
     pub step: usize,
+    /// Immutable span ID. Keep this with the trace ID for annotations, as a late span can
+    /// change `step`. Filled for the returned page, after matching and paging.
+    #[serde(default)]
+    pub span_id: String,
     /// 16-hex-digit `span_hash` from the `cols` sidecar (blake3 prefix of the span id).
     pub span_hash: String,
     pub start_time_ms: i64,
+}
+
+/// The matcher sees only live rows and their hashes. Resolve those witnesses against the same
+/// pinned snapshot's covering filter. Repeated copies of an identity give the same ID. Refuse an
+/// ambiguous hash or missing row rather than giving callers a potentially wrong annotation target.
+pub(crate) async fn resolve_witness_ids(
+    io: &crate::store::RunIo,
+    runs: &[crate::run::RunRef],
+    hits: &mut [TracePatternHit],
+) -> Result<()> {
+    let mut traces = HashSet::new();
+    let mut wanted = HashMap::new();
+    let ambiguous = || DozoError::CorruptData("ambiguous span ID for step-pattern witness".into());
+    for hit in hits {
+        let Some(m) = &mut hit.step_match else { continue };
+        let tid = TraceId::parse(&hit.trace_id)?;
+        traces.insert(tid);
+        for step in &mut m.steps {
+            let hash = u64::from_str_radix(&step.span_hash, 16)
+                .map_err(|_| DozoError::Internal("invalid step-pattern span hash".into()))?;
+            if wanted.insert((tid.0, hash, step.start_time_ms), step).is_some() {
+                return Err(ambiguous());
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let blooms = crate::bloom_load::load_blooms_for_traces(io, runs, &traces).await;
+    for run in runs.iter().filter(|r| traces.iter().any(|&tid| blooms.may_contain_trace(r, tid))) {
+        let filter = crate::run::load_filter(io, run).await?;
+        for row in filter.groups.iter().flat_map(|group| &group.rows) {
+            if !traces.contains(&TraceId(row.trace_id)) {
+                continue;
+            }
+            let key = (row.trace_id, crate::run::hash_span_id64(SpanId(row.span_id)), row.start_time_ms);
+            if let Some(step) = wanted.get_mut(&key) {
+                let id = SpanId(row.span_id).to_ulid_string();
+                if !step.span_id.is_empty() && step.span_id != id {
+                    return Err(ambiguous());
+                }
+                step.span_id = id;
+            }
+        }
+    }
+    if wanted.values().any(|step| step.span_id.is_empty()) {
+        return Err(DozoError::CorruptData("missing span ID for step-pattern witness".into()));
+    }
+    Ok(())
 }
 
 /// How the first step of an element is tied to the previous step element.
@@ -454,6 +508,7 @@ impl CompiledStepPattern {
                     element,
                     step_index: origin[row],
                     step: origin[row] + 1,
+                    span_id: String::new(),
                     span_hash: format!("{:016x}", span.span_hash(runs)),
                     start_time_ms: span.start_time_ms(runs),
                 }

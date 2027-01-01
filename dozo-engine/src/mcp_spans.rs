@@ -16,7 +16,7 @@ use crate::mcp_budget::{compact_banner, fit_prefix, head_json, pick_nonce, quote
 use crate::mcp_hints::parse_args;
 use crate::model::{Annotation, Span, ThreadId, TraceId};
 use crate::span_render::{annotation_strings, render_annotation, render_span, render_stub, Row, SpanView};
-use crate::step_order::{into_steps, step_numbers};
+use crate::step_order::StepPage;
 
 type ToolResult = Result<String, String>;
 
@@ -121,47 +121,26 @@ fn marker_free(rows: &[Row], anns: &[Annotation]) -> String {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TraceArgs {
-    trace_id: String,
+pub(crate) struct TraceArgs {
+    pub trace_id: String,
     #[serde(default)]
-    cursor: Option<String>,
+    pub cursor: Option<String>,
     #[serde(default)]
-    from_step: Option<u32>,
+    pub from_step: Option<u32>,
 }
 
 /// `dozo_get_trace`: spans in step order (`[S1]`, `[S2]`, ...) within `max_bytes`.
 pub(crate) async fn get_trace(engine: &Dozo, args: Value, b: Budget) -> ToolResult {
     let a: TraceArgs = parse_args("dozo_get_trace", args)?;
     let tid = TraceId::parse(&a.trace_id).map_err(err)?;
-    let steps = into_steps(engine.query_trace_detail(tid).await.map_err(err)?);
-    let query = cursor::query_hash(CursorKind::TraceSteps, &json!({"trace_id": tid.to_ulid_string()})).map_err(err)?;
-    let cursor_in = a.cursor.as_deref().filter(|c| !c.is_empty());
-    let start = match (cursor_in, a.from_step) {
-        (Some(_), Some(_)) => return Err("pass either cursor or from_step, not both; example: {\"trace_id\": \"...\", \"from_step\": 7}".into()),
-        (Some(c), None) => match cursor::decode(CursorKind::TraceSteps, query, c).map_err(err)?.0 {
-            CursorPos::Span { a, b, c, span, .. } => {
-                let after = (a, b, c, span);
-                steps.partition_point(|s| (s.key.start_ms, i64::from(s.key.depth), s.key.hash, s.key.span) <= after)
-            }
-            _ => return Err(err(cursor::wrong_position())),
-        },
-        (None, Some(0)) => return Err("from_step is 1-based; example: \"from_step\": 1".into()),
-        (None, Some(n)) => (n as usize - 1).min(steps.len()),
-        (None, None) => 0,
-    };
-    let first_page = cursor_in.is_none() && a.from_step.is_none();
+    let steps = engine.trace_steps(tid).await.map_err(err)?;
+    let page = StepPage::new(&steps, &json!({"trace_id": tid.to_ulid_string()}), a.cursor.as_deref(), a.from_step).map_err(err)?;
+    let first_page = a.cursor.as_deref().is_none_or(str::is_empty) && a.from_step.is_none();
     let anns = if first_page { engine.list_annotations(Some(&a.trace_id), None, None).await.map_err(err)? } else { Vec::new() };
-    let rest = &steps[start..];
+    let rest = page.rest;
     let rows: Vec<Row> = rest.iter().map(|s| Row { view: SpanView::from(&s.span), step: Some(s.step), position: None, show_trace: false }).collect();
     let nonce = marker_free(&rows, &anns);
     let (ann_text, ann_k) = annotations_block(&anns, b, &nonce);
-    let next_after = |k: usize| -> Option<String> {
-        (k < rest.len() && k > 0).then(|| {
-            let key = rest[k - 1].key;
-            let pos = CursorPos::Span { a: key.start_ms, b: i64::from(key.depth), c: key.hash, span: key.span, trace: 0 };
-            cursor::encode(CursorKind::TraceSteps, query, 0, pos).unwrap_or_default()
-        })
-    };
     let tid_s = tid.to_ulid_string();
     let head = match b.format {
         Format::Json => json_head(
@@ -179,7 +158,7 @@ pub(crate) async fn get_trace(engine: &Dozo, args: Value, b: Budget) -> ToolResu
         ),
     };
     let foot = |k: usize| {
-        let next = next_after(k);
+        let next = page.next_after(k).unwrap_or_default();
         match b.format {
             Format::Json => json_foot(json!({"span_count": k, "first_step": rows.first().filter(|_| k > 0).and_then(|r| r.step),
                 "last_step": rows.get(k.wrapping_sub(1)).and_then(|r| r.step), "truncated": next.is_some(), "next_cursor": next})),
@@ -211,7 +190,9 @@ pub(crate) async fn get_thread(engine: &Dozo, args: Value, b: Budget) -> ToolRes
     traces.dedup();
     let mut steps = std::collections::HashMap::new();
     for t in traces {
-        steps.extend(step_numbers(&engine.query_trace_detail(t).await.map_err(err)?));
+        let trace = engine.query_trace(t).await.map_err(err)?;
+        let numbers = crate::step_order::positions(trace.iter().map(|s| (s.span_id, s.parent_span_id, s.start_time_ms)));
+        steps.extend(trace.iter().zip(numbers).map(|(s, n)| ((t.0, s.span_id.0), n)));
     }
     let key = |s: &Span| (i64::from(s.turn_index), s.start_time_ms, s.span_id.0, s.trace_id.0);
     let mut order: Vec<&Span> = spans.iter().collect();
@@ -320,7 +301,7 @@ pub(crate) async fn resolve_step(engine: &Dozo, args: &mut Value) -> Result<(), 
     }
     let tid_s = obj.get("trace_id").and_then(Value::as_str).ok_or("step needs trace_id; example: {\"trace_id\": \"...\", \"step\": 3, \"key\": \"triage\", \"label\": \"x\"}")?;
     let tid = TraceId::parse(tid_s).map_err(err)?;
-    let steps = into_steps(engine.query_trace_detail(tid).await.map_err(err)?);
+    let steps = engine.trace_steps(tid).await.map_err(err)?;
     if steps.is_empty() {
         return Err(format!("trace '{tid_s}' not found"));
     }

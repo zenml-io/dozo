@@ -42,6 +42,7 @@ const MATRIX: &[(&str, &str, u16, [Cell; 6])] = &[
     ("GET", "/v1/stats", 200, [U, F, A, A, A, A]),
     ("POST", "/v1/traces", 200, [U, A, F, F, F, A]),
     ("POST", "/v1/ingest", 200, [U, A, F, F, F, A]),
+    ("POST", "/v1/ingest/atif", 200, [U, A, F, F, F, A]),
     ("POST", "/v1/compact", 200, [U, F, F, F, F, A]),
     ("POST", "/v1/admin/gc", 200, [U, F, F, F, F, A]),
     ("POST", "/v1/admin/retention", 200, [U, F, F, F, F, A]),
@@ -234,6 +235,10 @@ fn matrix_body(method: &str, route: &str, fx: &Fixture) -> Option<String> {
     let body = match route {
         "/v1/traces" => json!({"resourceSpans": []}),
         "/v1/ingest" => json!({"spans": [span_json(&ulid::Ulid::new().to_string(), fx.thread_id, "matrixbot")]}),
+        "/v1/ingest/atif" => return Some(format!("{}\n{}\n",
+            json!({"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}),
+            json!({"type":"trajectory","trajectory_id":ulid::Ulid::new().to_string(),
+                "trajectory":{"agent":{"name":"matrixbot"},"step_count":0}}))),
         "/v1/admin/retention" => json!({"retention_days": 36500}),
         "/v1/admin/delete" => json!({"trace_id": ulid::Ulid::new().to_string()}),
         "/v1/traces/diff" => json!({"trace_a": t, "trace_b": t}),
@@ -596,6 +601,7 @@ async fn mcp_read_tools_need_read_and_writes_need_annotate_rules_or_admin() {
         ("dozo_query_traces", json!({})),
         ("dozo_query_threads", json!({})),
         ("dozo_get_trace", json!({"trace_id": "01JEZ0000000000000000000AA"})),
+        ("dozo_preview_trace", json!({"trace_id": "01JEZ0000000000000000000AA"})),
         ("dozo_get_thread", json!({"thread_id": "th-x"})),
         ("dozo_diff_traces", json!({"trace_a": "01JEZ0000000000000000000AA", "trace_b": "01JEZ0000000000000000000AB"})),
         ("dozo_trace_variants", json!({"sequence_by": "name", "collapse_repeats": true})),
@@ -694,5 +700,21 @@ async fn annotate_role_cannot_write_reserved_rule_verdict_namespace() {
     assert_eq!(send(addr, "POST", "/v1/annotations", Some(ANNOTATE), Some(&utf8_ok), true).await.0, 200);
     let admin_rule = json!({"thread_id": "th-r", "key": "rule:override", "source": "dozo-rule", "label": "pass"}).to_string();
     assert_eq!(send(addr, "POST", "/v1/annotations", Some(ADMIN), Some(&admin_rule), true).await.0, 200);
+    stop(eng, srv).await;
+}
+
+#[tokio::test]
+async fn decimal_scores_work_for_single_and_batch_annotations() {
+    let eng = engine().await;
+    let (addr, srv) = spawn(eng.clone(), Authenticator::new(&cli_tokens(), true).unwrap()).await;
+    for body in [
+        r#"{"thread_id":"quality","key":"score","score":0.75}"#,
+        " \n  [{\"thread_id\":\"quality\",\"key\":\"penalty\",\"score\":-2.5e-2}]",
+    ] {
+        let (status, resp) = send(addr, "POST", "/v1/annotations", Some(ANNOTATE), Some(body), true).await;
+        assert_eq!(status, 200, "{resp}");
+    }
+    let (_, listed) = send(addr, "GET", "/v1/annotations?thread_id=quality", Some(READ), None, true).await;
+    assert!(listed.contains("\"score\":0.75") && listed.contains("\"score\":-0.025"), "{listed}");
     stop(eng, srv).await;
 }

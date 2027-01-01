@@ -194,6 +194,7 @@ async fn every_budgeted_answer_fits_max_bytes() {
             let format = if round % 2 == 0 { "json" } else { "compact" };
             let calls = [
                 ("dozo_get_trace", json!({"trace_id": a, "max_bytes": max_bytes, "max_field_bytes": field_bytes, "format": format})),
+                ("dozo_preview_trace", json!({"trace_id": a, "max_bytes": max_bytes, "format": format})),
                 ("dozo_get_thread", json!({"thread_id": format!("th-{}", (100 + seed * 1000) % 3), "max_bytes": max_bytes, "format": format})),
                 ("dozo_changes", json!({"max_bytes": max_bytes, "max_field_bytes": field_bytes, "format": format})),
                 ("dozo_search", json!({"q": "", "limit": 500, "max_bytes": max_bytes, "format": format})),

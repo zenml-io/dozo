@@ -410,6 +410,24 @@ fn span_with(i: usize, attrs: &str) -> Span {
     s
 }
 
+#[tokio::test]
+async fn lossless_number_storage_preserves_existing_attribute_search_and_erase_spellings() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let k = open(&store, "n:f64").await;
+    let raw = r#"{"n":1.00,"eps":1e-23,"zero":-0}"#;
+    let span = span_with(0, raw);
+    ingest(&k, vec![span.clone()]).await;
+    for q in ["attr.n:1.0", "attr.n:=1.00", "attr.eps:=1e-23", "attr.zero:-0.0"] {
+        assert_eq!(search_keys(&k, q).await, BTreeSet::from([key(&span)]), "{q}");
+    }
+    assert!(search_keys(&k, "attr.n:1.00").await.is_empty());
+    assert_eq!(k.query_trace_detail(span.trace_id).await.unwrap()[0].attributes_json, raw);
+    let report = k.delete_data(&crate::model::DeleteRequest {
+        attr_path: Some("n".into()), attr_value: Some("1.0".into()), ..Default::default()
+    }).await.unwrap();
+    assert_eq!(report.spans_deleted, 1);
+}
+
 /// Review regressions: non-ASCII paths, exact `1e-23`, trailing-dot keys, `ATTR.` prefixes,
 /// and averages of values near `f64::MAX`, with and without promotion.
 #[tokio::test]

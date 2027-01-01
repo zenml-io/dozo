@@ -1,8 +1,9 @@
-//! `POST /v1/export`: matching traces as an eval dataset (`jsonl` or `parquet`), with optional
+//! `POST /v1/export`: matching traces as an eval dataset (`jsonl`, `atif2` or `parquet`), with optional
 //! paging (`cursor`) and seeded sampling (`sample`).
 //!
-//! Without `cursor` and `sample` the request behaves exactly as before: `trace_ids` first, then
+//! For JSONL and Parquet without `cursor` and `sample`, select `trace_ids` first, then
 //! the newest `q` matches, at most `limit` traces, and an error when a safety ceiling is hit.
+//! ATIF always uses pages so a multi-trajectory receipt cannot be silently truncated.
 //! With neither `q` nor `trace_ids` (`{}`), every live trace matches, newest first.
 //! With `cursor` (send `""` for the first page) a page instead ends cleanly before the trace
 //! that would cross a ceiling, and the response carries `X-Dozo-Next-Cursor` until the last page.
@@ -16,8 +17,9 @@ use std::collections::HashSet;
 
 use crate::cursor::{self, CursorKind, CursorPos};
 use crate::engine::Dozo;
+pub use crate::model::{ExportFormat, ExportRequest};
 use crate::model::{
-    ExportFormat, ExportRequest, DozoError, Result, SearchCountMode, SearchRequest,
+    DozoError, Result, SearchCountMode, SearchRequest,
     SearchReturnMode, Span, SpanDetailWireOut, SpanId, ThreadId, TraceId,
 };
 use crate::paged_search::{search_core, wall_now_ms, ExactQuery, PageMode};
@@ -27,8 +29,23 @@ use crate::run::{encode_spans_parquet, load_routes};
 use crate::search::parse_query;
 
 const MAX_EXPORT_TRACES: usize = 2_000;
-const MAX_EXPORT_SPANS: usize = 50_000;
-const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_EXPORT_SPANS: usize = 50_000;
+pub(crate) const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+
+impl ExportRequest {
+    /// Select these traces in order. An empty iterator explicitly selects no
+    /// traces. Pass `ExportPage::next_cursor` back as `cursor` for further pages.
+    pub fn for_traces(ids: impl IntoIterator<Item = TraceId>, format: ExportFormat) -> Self {
+        Self {
+            trace_ids: ids.into_iter().map(TraceId::to_ulid_string).collect(),
+            trace_ids_explicit: true,
+            format,
+            limit: MAX_EXPORT_TRACES,
+            cursor: Some(String::new()),
+            ..Self::default()
+        }
+    }
+}
 
 /// One export page.
 pub struct ExportPage {
@@ -53,11 +70,15 @@ fn export_kind(req: &ExportRequest, has_query: bool) -> CursorKind {
     }
 }
 
-fn dedup_ids(raw: &[String]) -> Result<Vec<TraceId>> {
+fn dedup_ids(req: &ExportRequest) -> Result<Vec<TraceId>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for r in raw {
-        let t = TraceId::parse(r)?;
+    for r in &req.trace_ids {
+        let t = if req.format == ExportFormat::Atif2 && !r.trim().is_empty() {
+            crate::atif::trace_id(r)
+        } else {
+            TraceId::parse(r)?
+        };
         if seen.insert(t) {
             out.push(t);
         }
@@ -65,14 +86,14 @@ fn dedup_ids(raw: &[String]) -> Result<Vec<TraceId>> {
     Ok(out)
 }
 
-fn approx_span_bytes(s: &Span) -> usize {
+pub(crate) fn approx_span_bytes(s: &Span) -> usize {
     256 + s.prompt.as_ref().map_or(0, String::len)
         + s.completion.as_ref().map_or(0, String::len)
         + s.tool_io_text.as_ref().map_or(0, String::len)
         + s.attributes_json.len()
 }
 
-fn ceiling_error() -> DozoError {
+pub(crate) fn ceiling_error() -> DozoError {
     DozoError::InvalidInput(format!(
         "export exceeded safety ceiling ({MAX_EXPORT_SPANS} spans / {} MiB); lower limit or narrow query",
         MAX_EXPORT_BYTES / (1024 * 1024)
@@ -80,9 +101,15 @@ fn ceiling_error() -> DozoError {
 }
 
 impl Dozo {
-    /// Export as before and drop the paging cursor.
+    /// Return one dataset. The legacy JSONL and Parquet formats discard the
+    /// cursor. For multi-page ATIF, use [`Self::export_page`] to get every file.
     pub async fn export_dataset(&self, req: &ExportRequest) -> Result<(Vec<u8>, &'static str)> {
         let page = self.export_page(req).await?;
+        if req.format == ExportFormat::Atif2 && page.next_cursor.is_some() {
+            return Err(DozoError::InvalidInput(
+                "multiple ATIF documents required, use export_page and follow next_cursor".into(),
+            ));
+        }
         Ok((page.bytes, page.content_type))
     }
 
@@ -95,10 +122,11 @@ impl Dozo {
                 None if !req.trace_ids_explicit && req.trace_ids.is_empty() => Some(""),
                 q => q,
             };
-            let paged = req.cursor.is_some() || req.sample.is_some();
+            let may_cut = req.cursor.is_some() || req.format == ExportFormat::Atif2;
+            let paged = may_cut || req.sample.is_some();
             if paged && q.is_some() && !req.trace_ids.is_empty() {
                 return Err(DozoError::InvalidInput(
-                    "cursor and sample need either q or trace_ids, not both".into(),
+                    "paged, sampled and ATIF exports need either q or trace_ids, not both".into(),
                 ));
             }
             let kind = export_kind(req, q.is_some());
@@ -111,9 +139,11 @@ impl Dozo {
                 None => (None, self.catalog.now_ms()),
             };
             let sel = if paged { self.select_paged(req, q, limit, pos, now_ms).await? } else { self.select_unpaged(req, q, limit).await? };
-            let may_cut = req.cursor.is_some();
             let snap = self.catalog.pin();
-            // Parquet keeps each included trace's spans; JSONL keeps only their encoded lines.
+            // ATIF stores both source records and searchable projections. Bound the
+            // input separately from the 64 MiB actually allowed on the wire.
+            let input_limit = if req.format == ExportFormat::Atif2 { crate::server::MAX_HTTP_BODY_BYTES } else { MAX_EXPORT_BYTES };
+            // ATIF and Parquet require a document-wide encoder. JSONL only needs encoded lines.
             let (mut traces, mut taken): (Vec<Vec<Span>>, usize) = (Vec::new(), 0);
             let mut lines: Vec<(ExportKey, Vec<u8>)> = Vec::new();
             let (mut n_spans, mut n_bytes) = (0usize, 0usize);
@@ -121,9 +151,9 @@ impl Dozo {
                 let tr_spans = execute_trace_detail_query(&self.io, &snap, *tid).await?;
                 let (tr_lines, tr_bytes) = match req.format {
                     ExportFormat::Jsonl => jsonl_lines(&tr_spans)?,
-                    ExportFormat::Parquet => (Vec::new(), tr_spans.iter().map(approx_span_bytes).sum()),
+                    ExportFormat::Parquet | ExportFormat::Atif2 => (Vec::new(), tr_spans.iter().map(approx_span_bytes).sum()),
                 };
-                if n_spans + tr_spans.len() > MAX_EXPORT_SPANS || n_bytes + tr_bytes > MAX_EXPORT_BYTES {
+                if n_spans + tr_spans.len() > MAX_EXPORT_SPANS || n_bytes + tr_bytes > input_limit {
                     if may_cut && taken > 0 {
                         break;
                     }
@@ -133,7 +163,7 @@ impl Dozo {
                 n_bytes += tr_bytes;
                 lines.extend(tr_lines);
                 taken += 1;
-                if req.format == ExportFormat::Parquet {
+                if req.format != ExportFormat::Jsonl {
                     traces.push(tr_spans);
                 }
             }
@@ -150,6 +180,10 @@ impl Dozo {
                     let (buf, included) = self.encode_parquet_page(traces, may_cut).await?;
                     (buf, "application/vnd.apache.parquet", included)
                 }
+                ExportFormat::Atif2 => {
+                    let (buf, included) = crate::atif::encode_page(&self.io, &snap, traces, may_cut).await?;
+                    (buf, "application/x-ndjson", included)
+                }
             };
             let more = included < sel.traces.len() || sel.more;
             let next_cursor = match (paged && more, included.checked_sub(1)) {
@@ -163,7 +197,7 @@ impl Dozo {
 
     /// The original selection: `trace_ids`, then the newest `q` matches, truncated to `limit`.
     async fn select_unpaged(&self, req: &ExportRequest, q: Option<&str>, limit: usize) -> Result<Selection> {
-        let mut ids = dedup_ids(&req.trace_ids)?;
+        let mut ids = dedup_ids(req)?;
         if let Some(q) = q {
             let mut seen: HashSet<TraceId> = ids.iter().copied().collect();
             for h in self.newest_trace_hits(q, limit).await? {
@@ -201,7 +235,7 @@ impl Dozo {
             };
             let pool: Vec<u128> = match q {
                 Some(q) => self.matching_traces(q, now_ms).await?,
-                None => dedup_ids(&req.trace_ids)?.into_iter().map(|t| t.0).collect(),
+                None => dedup_ids(req)?.into_iter().map(|t| t.0).collect(),
             };
             let mut sample = spec.select(pool);
             if let Some(a) = after {
@@ -213,7 +247,7 @@ impl Dozo {
             return Ok(Selection { traces, more });
         }
         let Some(q) = q else {
-            let ids = dedup_ids(&req.trace_ids)?;
+            let ids = dedup_ids(req)?;
             let start = match pos {
                 None => 0,
                 Some(CursorPos::Offset(o)) => usize::try_from(o).unwrap_or(usize::MAX),

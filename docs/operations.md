@@ -141,7 +141,7 @@ dozo \
 What replicas do:
 
 - Replicas poll `CURRENT`'s ETag every `--replica-poll-ms` milliseconds (default `2000`, minimum effective `100`).
-- They reject write endpoints (`POST /v1/traces`, `/v1/ingest`, `/v1/compact`, `/v1/annotations`, `/v1/admin/*`) with HTTP `405 Method Not Allowed`.
+- They reject write endpoints (`POST /v1/traces`, `/v1/ingest`, `/v1/ingest/atif`, `/v1/compact`, `/v1/annotations`, `/v1/admin/*`) with HTTP `405 Method Not Allowed`.
 - Route ingest and annotation writes to the single writer, and spread search, trace, aggregate, and DuckDB traffic across replicas.
 - Keep `--retired-deletion-grace-secs` (default `30` seconds) comfortably higher than `--replica-poll-ms` so the writer does not physically delete a compacted `.krun` object before replicas advance to the new `CURRENT` manifest.
 
@@ -188,7 +188,7 @@ Each token has exactly one role. `annotate` and `rules` also cover everything `r
 
 | Role | Can do | Typical holder |
 | :--- | :--- | :--- |
-| `ingest` | Write spans: `POST /v1/traces`, `POST /v1/ingest`. Cannot read anything back. | OpenTelemetry collectors and agent SDKs |
+| `ingest` | Write spans with `POST /v1/traces`, `POST /v1/ingest` and `POST /v1/ingest/atif`. Cannot read anything back. | OpenTelemetry collectors and agent SDKs |
 | `read` | Every read route: search, trace and thread fetches, pattern queries, aggregate, export, `/v1/tail`, annotation reads, `/v1/runs`, DuckDB views, `/v1/stats`, `/metrics`, and MCP read tools. Cannot write. | Dashboards, DuckDB users, coding agents over MCP |
 | `annotate` | Everything `read` can do, plus annotation writes (`POST /v1/annotations`, MCP `dozo_annotate`). Cannot ingest, change rules, compact, run GC or retention, or delete. | Evaluation jobs that write scores, such as the [Kitaru write-back](kitaru-writeback.md) |
 | `rules` | Everything `read` can do, plus saved-rule writes: `POST /v1/rules`, `PUT` and `DELETE /v1/rules/{name}`, `POST /v1/rules/{name}/backfill` (backfill writes only `rule:<name>` verdicts), and the matching MCP tools. Cannot ingest, write other annotations, compact, run GC or retention, or delete. | Jobs that keep saved rules in sync, such as the [Kitaru rules export](kitaru-writeback.md) |

@@ -59,11 +59,28 @@ pub(crate) async fn diff(engine: &Dozo, args: Value, b: Budget) -> Result<String
     }
     let nonce = pick_nonce(|n| summary.to_string().contains(n) || items_a.iter().chain(&items_b).any(|s| s.contains(n)));
     summary["marker_nonce"] = json!(nonce);
-    // The marker, the trace ids and every number (first_divergence_step, deltas, totals) stay
-    // whole; only free text (`divergence_reason`, tool lists, `alignment`) is shortened.
+    // Protect the entire alignment from recursive string clipping. Its divergence
+    // can precede the positional one (e.g. a prompt change) or name just one side.
     let numbers = summary.as_object().map(|o| o.iter().filter(|(_, v)| v.is_number() || v.is_null() || v.is_boolean()).map(|(k, _)| k.clone()).collect::<Vec<_>>()).unwrap_or_default();
-    let keep: Vec<&str> = ["marker_nonce", "trace_a", "trace_b"].into_iter().chain(numbers.iter().map(String::as_str)).collect();
-    let summary_text = fit_keeping(&summary, &keep, b.max_bytes / 2, &nonce).ok_or_else(|| too_small(b.max_bytes))?;
+    let keep: Vec<&str> = [
+        "marker_nonce", "trace_a", "trace_b", "first_divergence_span_id_a",
+        "first_divergence_span_id_b", "alignment",
+    ].into_iter().chain(numbers.iter().map(String::as_str)).collect();
+    let summary_text = fit_keeping(&summary, &keep, b.max_bytes / 2, &nonce).unwrap_or_else(|| {
+        // Even a single edit or its free-text detail can exceed the summary
+        // budget. Keep both sets of anchors, including when off this page.
+        if let Some(obj) = summary.as_object_mut() {
+            obj.retain(|k, _| keep.contains(&k.as_str()));
+            if let Some(al) = obj.get_mut("alignment").and_then(Value::as_object_mut) {
+                al.retain(|k, _| matches!(k.as_str(), "first_divergence" | "exact" | "algorithm"));
+                if let Some(d) = al.get_mut("first_divergence").and_then(Value::as_object_mut) {
+                    d.remove("detail");
+                }
+            }
+        }
+        summary["summary_truncated"] = json!(true);
+        summary.to_string()
+    });
     let n = items_a.len().max(items_b.len());
     let next = |k: usize| (k < n && k > 0).then(|| cursor::encode(CursorKind::DiffSteps, query, 0, CursorPos::Offset((start + k) as u64)).unwrap_or_default());
     let render = |ia: &[String], ib: &[String], k: usize| {

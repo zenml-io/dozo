@@ -26,7 +26,7 @@ Run `dozo --help` to inspect the installed binary's options.
 | `--mcp-stdio` | — | `false` | Serve MCP JSON-RPC 2.0 on stdin/stdout instead of HTTP. |
 | `--admin-token <TOKEN>` | `DOZO_ADMIN_TOKEN` | unset | Bearer token with the `admin` role (every route). Logged as `admin`. |
 | `--read-token <TOKEN>` | `DOZO_READ_TOKEN` | unset | Bearer token with the `read` role (read, search, export, tail, MCP read tools). Logged as `read`. |
-| `--ingest-token <TOKEN>` | `DOZO_INGEST_TOKEN` | unset | Bearer token with the `ingest` role (`POST /v1/traces`, `POST /v1/ingest` only). Logged as `ingest`. |
+| `--ingest-token <TOKEN>` | `DOZO_INGEST_TOKEN` | unset | Bearer token with the `ingest` role (`POST /v1/traces`, `POST /v1/ingest` and `POST /v1/ingest/atif` only). Logged as `ingest`. |
 | `--annotate-token <TOKEN>` | `DOZO_ANNOTATE_TOKEN` | unset | Bearer token with the `annotate` role (everything `read` covers, plus `POST /v1/annotations` and MCP `dozo_annotate`). Logged as `annotate`. |
 | `--rules-token <TOKEN>` | `DOZO_RULES_TOKEN` | unset | Bearer token with the `rules` role (everything `read` covers, plus creating, replacing, deleting and backfilling saved rules). Logged as `rules`. |
 | `--tokens-file <PATH>` | `DOZO_TOKENS_FILE` | unset | JSON file of named tokens (`{"tokens": [{"name", "role", "token"}]}`), reloaded within a second of a change. See [operations.md](operations.md#named-tokens-from-a-file-rotation-without-downtime). |
@@ -70,6 +70,7 @@ The **Role** column is the token role a route needs (`admin` covers every role; 
 | Method & Path | Role | Description |
 | :--- | :---: | :--- |
 | `POST /v1/traces` | ingest | Ingest OTLP/protobuf (`application/x-protobuf`) or OTLP/JSON (`application/json`). Supports `Content-Encoding: gzip` and `zstd`. Max 256 MiB decompressed. |
+| `POST /v1/ingest/atif` | ingest | [ATIF v2](atif.md) trajectories, live events or a Harbor bundle. Supports `gzip` and `zstd`. Max 256 MiB decompressed. Returns a commit receipt and the `trace_ids` mapping. |
 | `POST /v1/ingest` | ingest | Ingest canonical JSON `{ "batch_id"?, "spans": [...] }`. Supports `gzip` and `zstd`. Max 256 MiB decompressed. |
 
 Both ingest routes store each span identity `(trace_id, span_id)` once as far as every read is concerned. When the same identity arrives more than once, the winner is the copy with the largest `arrival_time_ms`, then the largest `end_time_ms`, then the latest commit (later position in a batch; across runs, the run whose rows were committed at the later `CURRENT` generation, which a rewrite or compaction output keeps from its sources; inside one run, the later row). Losing copies are dropped before the WAL run is written (repeats inside one batch), at compaction, or hidden at read time when they sit in another run, so `stats.total_rows`, search counts and hits, aggregates, trajectory queries, trace and thread loads, exports and `dozo_spans` all count each span once. `spans_accepted` in the ingest receipt counts the rows written after in-batch repeats are dropped. The raw per-run files from `GET /v1/runs/{id}.parquet` still hold every stored copy until compaction removes it, and `GET /v1/tail` emits each ingested batch as it commits, so a re-sent span appears in the tail stream again. Runs written before span dedup may hold two copies of one span in the same file; reads hide the losing copy there too, and compaction removes it.
@@ -85,7 +86,8 @@ Both ingest routes store each span identity `(trace_id, span_id)` once as far as
 | `POST /v1/traces/diff` | read | Step-by-step trajectory diff. Body: `{ "trace_a": "...", "trace_b": "...", "align"?: false }`. Every step in `steps_a` / `steps_b` has `step_index` (0-based) and `step` (1-based, see [Step numbers](#step-numbers)). `"align": true` adds a sequence-aligned [`alignment`](#aligned-trace-diff-reference). |
 | `POST /v1/traces/variants` | read | Sidecar-only grouping of traces by step order, most common first, with optional deviations from a reference path. Body: `{ q?, window_start_ms?, window_end_ms?, sequence_by?, collapse_repeats?, max_steps?, limit?, examples?, rename_rules?, reference_sequence?, reference_trace_id?, deviation_limit? }`. See [trace variants](#trace-variants-reference). |
 | `GET /v1/threads` | read | List recent threads from sidecars. Query params: `limit` (default `50`), `agent`, `status`. |
-| `GET /v1/traces/{trace_id}` | read | Stream NDJSON spans for one trace (ULID or 32-char hex). Add `?detail=true` for all 22 columns. |
+| `GET /v1/traces/{trace_id}` | read | Stream NDJSON spans for one trace (ULID or 32-char hex) with `step` and `span_id`. Add `?detail=true` for all 22 columns plus `step`. |
+| `GET /v1/traces/{trace_id}?view=preview` | read | One [JSON preview](mcp.md#preview-a-trace) page. Optional `max_bytes` (1,024 to 4,194,304, default 32,768), `cursor` or 1-based `from_step`. Use only one position and omit `detail=true`. |
 | `GET /v1/traces/{trace_id}/spans/{span_id}/field` | read | One byte range of one text field of one span. Query params: `field` (`prompt`, `completion`, `tool_io_text`, `attributes_json`), `offset` (UTF-8 bytes, default `0`, must fall on a character boundary), `length` (default `65536`, max `4194304`, at least `1`; a range that would end inside a UTF-8 character is rounded up to the end of that character, so `length` can come back a few bytes larger than asked). Returns JSON `{ trace_id, span_id, step, field, present, total_bytes, offset, length, next_offset, remaining_bytes, text }`; follow `next_offset` until it is `null` to read the rest. |
 | `GET /v1/threads/{thread_id}` | read | Stream NDJSON spans for one thread in turn order. Add `?detail=true` for all 22 columns. |
 | `POST /v1/spans/filter` | read | Top-K narrow metadata filter. Body: `{ agent, status, window_start_ms, window_end_ms, top_k }`. |
@@ -101,7 +103,7 @@ Both ingest routes store each span identity `(trace_id, span_id)` once as far as
 | `GET /v1/annotations` | read | List effective live annotations (one per target, `key`, and `source`), newest commit first. Optional filters: `trace_id`, `thread_id`, `key`. See [Which annotation wins](querying.md#which-annotation-wins). |
 | `POST /v1/annotations` | annotate | Append one annotation object or an array of up to 1,000 objects (`trace_id`, `span_id`, `thread_id`, `key`, `score`, `label`, `comment`, `source`, `idempotency_key`). Targets need not exist yet. With `?skip_missing=true`, Dozo drops items whose target has no live span when the batch commits (the exact `span_id` for a span target, any span of the trace or thread otherwise), writes the rest, and adds `annotations_skipped` to the receipt; the check and the commit hold the lock `POST /v1/admin/delete` holds, so an erasure can never land between them. A batch whose every item is dropped writes nothing; a batch whose `idempotency_key` already committed is answered as a retry (`annotations_skipped` absent) before targets are checked. A `thread_id` with leading or trailing whitespace is a `400` with `skip_missing` (ingest keeps `"case "` and `"case"` apart). `409` means `CURRENT` kept moving or this writer was fenced out: nothing was written, retry. |
 | `GET /v1/annotations.parquet` | read | Cached Zstd Parquet snapshot of effective live annotations with `ETag`, `If-Match`, `If-Range`, and HTTP `Range` support. Also supports `HEAD`. |
-| `POST /v1/export` | read | Export matching traces (`{ q?, trace_ids?, format?, limit?, cursor?, sample? }`; omitting both `q` and `trace_ids` exports every live trace, while an explicit `"trace_ids": []` exports zero) as `"jsonl"` (default) or `"parquet"`. Caps per page: 2,000 traces, 50,000 spans, 64 MiB. `"cursor": ""` starts a paged export; the next cursor comes back in the `X-Dozo-Next-Cursor` header. |
+| `POST /v1/export` | read | Export matching traces (`{ q?, trace_ids?, format?, limit?, cursor?, sample? }`; omitting both `q` and `trace_ids` exports every live trace, while an explicit `"trace_ids": []` exports zero) as `"jsonl"` (default), `"parquet"` or [`"atif2"`](atif.md#what-round-trips) for ATIF trajectories. Pages default to 500 traces with caps of 2,000 traces, 50,000 spans and 64 MiB. ATIF always pages. Send `"cursor": ""` to start paging JSONL or Parquet. Follow `X-Dozo-Next-Cursor` while present. |
 | `GET /v1/duckdb/view.sql` | read | Return `CREATE OR REPLACE VIEW` SQL for `dozo_spans`, `dozo_traces`, `dozo_threads`, and `dozo_annotations`. Query params: `source` (`http`, `s3`, `local`), `view` (default `dozo_spans`), `base_url`. With `source=http` on a server that enforces tokens, the SQL starts with a DuckDB `CREATE OR REPLACE SECRET` that sends `Authorization: Bearer <DOZO_READ_TOKEN>`; replace the placeholder with a real token. |
 | `POST /v1/sql` | read | Run one read-only SQL `SELECT` over `dozo_spans`, `dozo_traces`, `dozo_threads`, `dozo_annotations` (`--features sql` builds; otherwise `501 Not Implemented` with `{"error": "..."}`). Body `{ sql, limit?, cursor? }`. See [SQL reference](#sql-reference). |
 | `GET /v1/runs` | read | JSON metadata list of all live runs in `CURRENT` (with `http_path`, `s3_uri`, and `local_path`). |
@@ -232,26 +234,26 @@ A step without a tool never satisfies a `*_tool` comparison, and a step without 
 
 **`absent` rules.** No step matching `step` may be consumed by an element positioned strictly between `sequence[after]` and `sequence[before]`. Omit `after` to cover everything from the start of the trace (including the steps before an unanchored match), and omit `before` to cover everything to the end of the trace. The elements `after` and `before` themselves are not restricted. With neither bound, no step of the trace may match.
 
-**Result.** Matching traces are returned like any other `/v1/traces/query` hit (newest first, `limit` `1..=500`, `total_matched_traces` counts all matches) with `"step_pattern(<n>)"` in `matched_reasons` and a `step_match.steps` array of `{ element, step_index, step, span_hash, start_time_ms }`: one entry per step consumed by a `step` element. `element` indexes `sequence`; `step_index` is the 0-based position in the trace's step order (all spans, before `among`) and `step` the 1-based [step number](#step-numbers) (`step_index + 1`); `span_hash` is 16 hex digits. One witness is reported per trace; it is deterministic, and when the end is unanchored and no `absent` rule covers the tail it is a match that ends at the earliest possible step.
+**Result.** Matching traces are returned like any other `/v1/traces/query` hit (newest first, `limit` `1..=500`, `total_matched_traces` counts all matches) with `"step_pattern(<n>)"` in `matched_reasons` and a `step_match.steps` array of `{ element, step_index, step, span_id, span_hash, start_time_ms }`: one entry per step consumed by a `step` element. `element` indexes `sequence`; `step_index` is the 0-based position in the trace's step order (all spans, before `among`) and `step` the 1-based [step number](#step-numbers) (`step_index + 1`); `span_hash` is 16 hex digits. One witness is reported per trace; it is deterministic, and when the end is unanchored and no `absent` rule covers the tail it is a match that ends at the earliest possible step.
 
 **Limits and cost.** A pattern has at most 32 elements and 16 `absent` rules, and must expand to at most 512 matcher states (each element costs `1 + max` states, or `1 + max(min, 1)` when unbounded; a gap costs `1 + max_steps`). Violations return `400`. Matching is a single pass of a non-backtracking automaton: a trace costs at most `steps x states` operations for any pattern, so no pattern can blow up on a long trace. Back-references are deliberately local (the previous step element, or the previous repeat) so they keep that bound; to relate steps that are further apart, use `among` to drop the steps in between. Like the other tree queries, `step_pattern` needs runs with tree columns (run `POST /v1/compact` on legacy v1 runs) and is subject to the 500,000-span scan limit per query.
 
 ## Step numbers
 
-Every span in a trace has a **step number**: its 1-based position when the trace's spans are sorted by `start_time_ms`, then tree depth (a parent before its children inside one millisecond), then `span_hash` (a 64-bit hash of the span id), then the span id. The order only uses span content, so a span keeps its step number after compaction, after dedup rewrites, and on every read-only replica.
+Each `step` is a provisional 1-based position. Dozo sorts by `start_time_ms`, tree depth, `span_hash` (64 bits), then `span_id`. Compaction and replicas preserve this order for a given set of visible spans. Late arrivals, replacements and deletions can change positions. **Save `(trace_id, span_id)` to identify evidence.**
 
 The same numbers appear everywhere:
 
 | Where | Field |
 | :--- | :--- |
-| `dozo_get_trace` (MCP) | `step` on every span; `[S1]`, `[S2]`, ... in `format: "compact"` |
+| `GET /v1/traces/{trace_id}` (all views), `dozo_get_trace` and `dozo_preview_trace` (MCP) | `span_id` and `step` on every span, rendered as `[S1]`, `[S2]`, ... in compact MCP text |
 | `dozo_get_thread` (MCP) | `step` = the span's step inside its own trace |
-| `POST /v1/traces/diff`, `dozo_diff_traces` | `step` on every entry of `steps_a` / `steps_b` (`step_index` = `step - 1`; `first_divergence_step` and `alignment.first_divergence.index_a` / `index_b` are 0-based, so add 1) |
-| `POST /v1/traces/query` `step_pattern`, `dozo_query_traces` | `step_match.steps[].step` |
+| `POST /v1/traces/diff`, `dozo_diff_traces` | `span_id` and `step` on every entry of `steps_a` / `steps_b` (`step_index` = `step - 1`; `first_divergence_step` and `alignment.first_divergence.index_a` / `index_b` are 0-based, so add 1) |
+| `POST /v1/traces/query` `step_pattern`, `dozo_query_traces` | `step_match.steps[].span_id` and `step_match.steps[].step` |
 | `dozo_annotate`, `dozo_get_span_field` (MCP) | accept `trace_id` + `step` instead of `span_id` |
 | Saved-rule verdicts (`/v1/rules/dry-run`, backfill, the watcher) | `step` on each verdict and `(step N, span ...)` in the annotation comment |
 
-A new span that arrives later with an earlier `start_time_ms` shifts the numbers of the spans after it, so record step numbers once a trace has finished.
+`first_divergence_span_id_a` and `first_divergence_span_id_b` identify the first positional mismatch, including when it lies outside the current MCP page. `alignment.first_divergence.span_id_a` and `span_id_b` identify the aligned mismatch. An ended or absent side has no corresponding ID. Tight MCP budgets can set `summary_truncated: true` and drop details such as the edit script.
 
 ## Aligned trace diff reference
 
@@ -350,7 +352,7 @@ Stored rules also carry `version` (1 on create, +1 whenever `PUT` changes the de
 
 ## Parquet span schema
 
-Every `.krun` file stores these 22 columns (also exposed by `dozo_spans` in DuckDB and `GET /v1/traces/{id}?detail=true`). Runs written with `--promote-attr` add one nullable column per promoted attribute after column 22, named `attr.<path>` and typed `Float64` (`f64`), `Int64` (`i64`), `Boolean` (`bool`), or `Utf8` (`string`):
+Every `.krun` file stores these 22 columns (also exposed by `dozo_spans` in DuckDB and `GET /v1/traces/{id}?detail=true`). Runs written with `--promote-attr` or the automatic [Harbor fields](atif.md#harbor-trials) add one nullable column per promoted attribute after column 22, named `attr.<path>` and typed `Float64` (`f64`), `Int64` (`i64`), `Boolean` (`bool`), or `Utf8` (`string`):
 
 | # | Column | Arrow / Parquet type | Nullable | Notes |
 | :--- | :--- | :--- | :---: | :--- |
@@ -379,7 +381,7 @@ Every `.krun` file stores these 22 columns (also exposed by `dozo_spans` in Duck
 
 ## MCP tools summary
 
-All 18 tools are served on both `POST /mcp` and `dozo --mcp-stdio`, plus `dozo_sql` in builds with `--features sql` (19). Over HTTP, every tool needs a `read` token when tokens are enforced, `dozo_annotate` needs `annotate`, and `dozo_save_rule`, `dozo_delete_rule` and `dozo_backfill_rule` need `rules` (`admin` covers both); stdio needs no token.
+All 19 tools are served on both `POST /mcp` and `dozo --mcp-stdio`, plus `dozo_sql` in builds with `--features sql` (20). Over HTTP, every tool needs a `read` token when tokens are enforced, `dozo_annotate` needs `annotate`, and `dozo_save_rule`, `dozo_delete_rule` and `dozo_backfill_rule` need `rules` (`admin` covers both); stdio needs no token.
 
 Every tool takes `max_bytes` (`1024..=4194304`): the tool's text answer (`content[0].text` in the `tools/call` result, error messages included) is never longer; the JSON-RPC envelope is not counted. Tools that return trace content or lists default to `32768`, as do `dozo_list_rules` and `dozo_dry_run_rule`; `dozo_stats`, `dozo_annotate`, `dozo_save_rule`, `dozo_delete_rule`, `dozo_backfill_rule` and `dozo_duckdb_view_sql` default to `4194304`. See [Answer budgets](#mcp-answer-budgets-and-markers).
 
@@ -389,6 +391,7 @@ Every tool takes `max_bytes` (`1024..=4194304`): the tool's text answer (`conten
 - `dozo_query_traces` (`TracePatternQuery` including [`step_pattern`](#step-pattern-reference), `limit` default `25`, `cursor?`, `max_bytes?`, `format?`)
 - `dozo_query_threads` (`ThreadPatternQuery`, `limit` default `25`, `cursor?`, `max_bytes?`, `format?`)
 - `dozo_changes` (`{ after?, q?, limit?, settled_for_ms?, max_bytes?, max_field_bytes?, format? }`)
+- `dozo_preview_trace` (`{ trace_id, cursor?, from_step?, max_bytes?, format? }`)
 - `dozo_get_trace` (`{ trace_id, cursor?, from_step?, max_bytes?, max_field_bytes?, format? }`)
 - `dozo_get_thread` (`{ thread_id, cursor?, max_bytes?, max_field_bytes?, format? }`)
 - `dozo_get_span_field` (`{ trace_id, span_id? | step?, field, offset?, length?, max_bytes? }`; `length` is at least `1` and rounds up at a UTF-8 character boundary, as on the HTTP `/field` route)
@@ -409,8 +412,8 @@ Every tool takes `max_bytes` (`1024..=4194304`): the tool's text answer (`conten
 | :--- | :--- | :--- |
 | `max_bytes` | all | Upper bound on the `text` answer in bytes. A list stops at the last item that fits and returns `next_cursor` (`next_position` for `dozo_changes`); pass it back to get the rest. Following cursors returns every span or hit exactly once. |
 | `max_field_bytes` | `dozo_get_trace`, `dozo_get_thread`, `dozo_changes` | Cut each `prompt`, `completion`, `tool_io_text` and `attributes_json` at this many bytes (default `4096`, at a UTF-8 character boundary). |
-| `format` | the three above plus `dozo_search`, `dozo_query_traces`, `dozo_query_threads`, `dozo_aggregate` | `"json"` (default) or `"compact"`: tab-separated rows for lists and a plain-text transcript for spans, about half the tokens of JSON. |
-| `from_step` | `dozo_get_trace`, `dozo_diff_traces` | Start at this 1-based [step](#step-numbers). |
+| `format` | the three above plus `dozo_preview_trace`, `dozo_search`, `dozo_query_traces`, `dozo_query_threads`, `dozo_aggregate` | `"json"` (default) or `"compact"`: tab-separated rows for lists and a plain-text transcript for spans, about half the tokens of JSON. |
+| `from_step` | `dozo_preview_trace`, `dozo_get_trace`, `dozo_diff_traces` | Start at this 1-based [step](#step-numbers). |
 
 **Cut fields.** A cut field keeps its first bytes and ends with a notice such as `[#kqzvwxyp omitted 1995904 bytes; dozo_get_span_field span_id=... field=prompt offset=4096 length=1995904]`. In JSON the span also lists every cut in `truncated_fields: [{ field, offset, length, total_bytes }]`: the first `offset` bytes of the field value are the stored text, and `dozo_get_span_field` from `offset` returns the rest, so the field rebuilds byte for byte. When even the notices do not fit, a span is shown without its text fields and lists their sizes in `omitted_fields` (read them from offset `0`).
 

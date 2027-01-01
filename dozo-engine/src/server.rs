@@ -34,7 +34,7 @@ use crate::model::{
     TraceSpanWireOut,
 };
 use crate::wire::{
-    decode_json_batch, decode_otlp_json, decode_otlp_protobuf, decompress_http_body,
+    decode_otlp_json, decode_otlp_protobuf, decompress_http_body,
 };
 
 pub(crate) const MAX_HTTP_BODY_BYTES: usize = 256 * 1024 * 1024;
@@ -80,36 +80,30 @@ fn map_ingest_err(e: DozoError) -> Response {
     }
 }
 
-fn stream_spans_ndjson(spans: Vec<TraceSpan>) -> Response {
-    let iter = spans.into_iter().map(|span| {
-        let mut line = serde_json::to_vec(&TraceSpanWireOut::from(span)).unwrap_or_default();
+fn stream_spans_ndjson(spans: Vec<TraceSpan>, trace: bool) -> Response {
+    stream_rows(crate::span_wire::wire_rows(
+        spans, trace, |s| (s.span_id, s.parent_span_id, s.start_time_ms), TraceSpanWireOut::from,
+    ))
+}
+
+fn stream_full_spans_ndjson(spans: Vec<Span>, trace: bool) -> Response {
+    stream_rows(crate::span_wire::wire_rows(
+        spans, trace, |s| (s.span_id, s.parent_span_id, s.start_time_ms), SpanDetailWireOut::from,
+    ))
+}
+
+fn stream_rows<T: serde::Serialize>(rows: impl Iterator<Item = T> + Send + 'static) -> Response {
+    let iter = rows.map(|row| {
+        let mut line = serde_json::to_vec(&row).map_err(std::io::Error::other)?;
         line.push(b'\n');
         Ok::<Bytes, std::io::Error>(Bytes::from(line))
     });
     let body = Body::from_stream(stream::iter(iter));
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/x-ndjson")],
-        body,
-    )
-        .into_response()
+    (StatusCode::OK, [(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response()
 }
 
-fn stream_full_spans_ndjson(spans: Vec<Span>) -> Response {
-    let iter = spans.into_iter().map(|span| {
-        let mut line = serde_json::to_vec(&SpanDetailWireOut::from(span)).unwrap_or_default();
-        line.push(b'\n');
-        Ok::<Bytes, std::io::Error>(Bytes::from(line))
-    });
-    let body = Body::from_stream(stream::iter(iter));
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/x-ndjson")],
-        body,
-    )
-        .into_response()
-}
-
+/// Build a router for a trusted loopback listener. Without an admin token this
+/// grants full access. Use [`serve`] or [`router_with_auth`] for remote clients.
 pub fn router(engine: Arc<Dozo>) -> Router {
     router_with_loopback(engine, true)
 }
@@ -137,7 +131,8 @@ pub(crate) fn route_table() -> RouteTable<ServerState> {
         .get("/v1/readyz", handle_readyz)
         .get("/v1/stats", handle_stats)
         .post("/v1/traces", handle_otlp_traces)
-        .post("/v1/ingest", handle_ingest)
+        .post("/v1/ingest", ingest::json)
+        .post("/v1/ingest/atif", ingest::atif)
         .post("/v1/compact", handle_compact)
         .post("/v1/admin/gc", handle_admin_gc)
         .post("/v1/admin/retention", handle_admin_retention)
@@ -337,36 +332,7 @@ async fn handle_otlp_traces(
     Ok(Json(receipt).into_response())
 }
 
-async fn handle_ingest(
-    State(state): State<ServerState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> std::result::Result<impl IntoResponse, Response> {
-    let permit = state
-        .ingest_sem
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "ingest semaphore closed".to_string()).into_response())?;
-    let ce = headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let batch = tokio::task::spawn_blocking(move || {
-        let decoded_body = decompress_http_body(&body, ce.as_deref(), MAX_HTTP_BODY_BYTES)?;
-        decode_json_batch(&decoded_body)
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("decode join: {e}")).into_response())?
-    .map_err(map_ingest_err)?;
-
-    let receipt = state
-        .engine
-        .ingest_with_permit(batch, Some(permit))
-        .await
-        .map_err(map_ingest_err)?;
-    Ok(Json(receipt))
-}
+mod ingest;
 
 async fn handle_compact(
     State(state): State<ServerState>,
@@ -414,15 +380,19 @@ async fn handle_list_threads(
 async fn handle_get_trace(
     State(state): State<ServerState>,
     Path(trace_id_str): Path<String>,
-    Query(params): Query<DetailParams>,
+    Query(params): Query<crate::preview::TraceParams>,
 ) -> std::result::Result<Response, Response> {
     let tid = TraceId::parse(&trace_id_str).map_err(map_err)?;
+    if params.is_preview().map_err(map_err)? {
+        let page = state.engine.preview_trace(tid, &params.options()).await.map_err(map_err)?;
+        return Ok(Json(page).into_response());
+    }
     if params.detail {
         let spans = state.engine.query_trace_detail(tid).await.map_err(map_err)?;
-        return Ok(stream_full_spans_ndjson(spans));
+        return Ok(stream_full_spans_ndjson(spans, true));
     }
     let spans = state.engine.query_trace(tid).await.map_err(map_err)?;
-    Ok(stream_spans_ndjson(spans))
+    Ok(stream_spans_ndjson(spans, true))
 }
 
 /// One byte range of one text field of one span (`span_field.rs`).
@@ -443,10 +413,10 @@ async fn handle_get_thread(
     let th = ThreadId(thread_id_str);
     if params.detail {
         let spans = state.engine.query_thread_detail(&th).await.map_err(map_err)?;
-        return Ok(stream_full_spans_ndjson(spans));
+        return Ok(stream_full_spans_ndjson(spans, false));
     }
     let spans = state.engine.query_thread(&th).await.map_err(map_err)?;
-    Ok(stream_spans_ndjson(spans))
+    Ok(stream_spans_ndjson(spans, false))
 }
 
 async fn handle_filter(

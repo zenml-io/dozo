@@ -16,6 +16,10 @@
 //!
 //! Transparently decodes legacy v1 and v2 FTS sidecars as well.
 
+mod atif;
+mod postings;
+mod prefix;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fst::{IntoStreamer, Map, MapBuilder, Streamer};
@@ -134,12 +138,9 @@ fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || is_ident_sep(b)
 }
 
-fn insert_prefixed_term(
-    field: u8,
-    term: &str,
-    row_ord: u32,
-    map: &mut HashMap<Vec<u8>, RoaringBitmap>,
-) {
+type TermPostings = HashMap<Vec<u8>, RoaringBitmap>;
+
+fn insert_prefixed_term(field: u8, term: &str, rows: &[u32], map: &mut TermPostings) {
     // Repeat terms are found with a stack key, so only a new term allocates.
     let mut stack = [0u8; 1 + MAX_WINDOW_BYTES];
     let len = 1 + term.len();
@@ -147,22 +148,17 @@ fn insert_prefixed_term(
         stack[0] = field;
         stack[1..len].copy_from_slice(term.as_bytes());
         if let Some(bm) = map.get_mut(&stack[..len]) {
-            bm.insert(row_ord);
+            bm.extend(rows);
             return;
         }
     }
     let mut key = Vec::with_capacity(len);
     key.push(field);
     key.extend_from_slice(term.as_bytes());
-    map.entry(key).or_default().insert(row_ord);
+    map.entry(key).or_default().extend(rows);
 }
 
-fn index_field_tokens(
-    field: u8,
-    text: &str,
-    row_ord: u32,
-    map: &mut HashMap<Vec<u8>, RoaringBitmap>,
-) {
+fn index_field_tokens(field: u8, text: &str, rows: &[u32], map: &mut TermPostings) {
     let lower = lower_like_duckdb(text);
     // JSON escapes (`\n`, `\r`, `\t`) split words; see `text_escape` for the rule and glued terms.
     let letters = text_escape::ws_escape_letters(lower.as_bytes());
@@ -170,8 +166,8 @@ fn index_field_tokens(
     let scan = masked.as_deref().unwrap_or(&lower);
     const MIN_DEDUP_BYTES: usize = 1024;
     if lower.len() < MIN_DEDUP_BYTES {
-        visit_index_terms(scan, |term| insert_prefixed_term(field, term, row_ord, map));
-        text_escape::visit_glued_terms(&lower, &letters, |term| insert_prefixed_term(field, term, row_ord, map));
+        visit_index_terms(scan, |term| insert_prefixed_term(field, term, rows, map));
+        text_escape::visit_glued_terms(&lower, &letters, |term| insert_prefixed_term(field, term, rows, map));
         return;
     }
 
@@ -183,7 +179,7 @@ fn index_field_tokens(
         terms.insert(term);
     });
     for term in terms {
-        insert_prefixed_term(field, term, row_ord, map);
+        insert_prefixed_term(field, term, rows, map);
     }
 }
 
@@ -270,7 +266,7 @@ fn index_json_value(
     depth: usize,
     row_ord: u32,
     count: &mut usize,
-    map: &mut HashMap<Vec<u8>, RoaringBitmap>,
+    map: &mut TermPostings,
 ) {
     if depth > 5 || *count >= MAX_ATTR_TERMS_PER_SPAN {
         return;
@@ -305,21 +301,21 @@ fn index_json_value(
         Value::String(s) if !prefix.is_empty() && !s.is_empty() => {
             let term = format!("{prefix}={}", lower_like_duckdb(s));
             if term.len() <= MAX_ATTR_TERM_BYTES {
-                insert_prefixed_term(FIELD_ATTR, &term, row_ord, map);
+                insert_prefixed_term(FIELD_ATTR, &term, &[row_ord], map);
                 *count += 1;
             }
         }
         Value::Bool(b) if !prefix.is_empty() => {
             let term = format!("{prefix}={b}");
             if term.len() <= MAX_ATTR_TERM_BYTES {
-                insert_prefixed_term(FIELD_ATTR, &term, row_ord, map);
+                insert_prefixed_term(FIELD_ATTR, &term, &[row_ord], map);
                 *count += 1;
             }
         }
         Value::Number(n) if !prefix.is_empty() => {
             let term = format!("{prefix}={n}");
             if term.len() <= MAX_ATTR_TERM_BYTES {
-                insert_prefixed_term(FIELD_ATTR, &term, row_ord, map);
+                insert_prefixed_term(FIELD_ATTR, &term, &[row_ord], map);
                 *count += 1;
             }
         }
@@ -327,25 +323,23 @@ fn index_json_value(
     }
 }
 
-fn index_json_attributes(
-    attrs_json: &str,
-    row_ord: u32,
-    map: &mut HashMap<Vec<u8>, RoaringBitmap>,
-) {
+fn index_json_attributes(attrs_json: &str, row_ord: u32, map: &mut TermPostings) {
     let trimmed = attrs_json.trim();
     if trimmed.len() <= 2 || trimmed == "{}" {
         return;
     }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+    let Ok(mut val) = serde_json::from_str::<Value>(trimmed) else {
         return;
     };
     let mut count = 0usize;
+    atif::index_projection(&mut val, row_ord, &mut count, map);
     index_json_value("", &val, 0, row_ord, &mut count, map);
 }
 
 /// Build the split-fetch FTS v3 sidecar (`[dict_zstd | postings_blob]`) from spans in physical order.
 pub(crate) fn build_fts_v3(spans: &[Span], zstd_level: i32) -> Result<BuiltFts> {
-    let mut term_postings: HashMap<Vec<u8>, RoaringBitmap> = HashMap::new();
+    let mut term_postings = TermPostings::new();
+    let mut prompts = Vec::new();
     let mut agent_to_id: BTreeMap<String, u32> = BTreeMap::new();
     let mut agent_dict: Vec<String> = Vec::new();
     let mut row_agents: Vec<u32> = Vec::with_capacity(spans.len());
@@ -368,38 +362,33 @@ pub(crate) fn build_fts_v3(spans: &[Span], zstd_level: i32) -> Result<BuiltFts> 
         row_start_ms.push(span.start_time_ms);
 
         if let Some(p) = span.prompt.as_deref() {
-            index_field_tokens(FIELD_PROMPT, p, row_ord, &mut term_postings);
+            prompts.push((p, row_ord));
         }
         if let Some(c) = span.completion.as_deref() {
-            index_field_tokens(FIELD_COMPLETION, c, row_ord, &mut term_postings);
+            index_field_tokens(FIELD_COMPLETION, c, &[row_ord], &mut term_postings);
         }
         if let Some(t) = span.tool_io_text.as_deref() {
-            index_field_tokens(FIELD_TOOL, t, row_ord, &mut term_postings);
+            index_field_tokens(FIELD_TOOL, t, &[row_ord], &mut term_postings);
         }
         index_json_attributes(&span.attributes_json, row_ord, &mut term_postings);
     }
 
-    // The FST and postings blob are written in key order.
+    prefix::visit(prompts, |text, rows| {
+        index_field_tokens(FIELD_PROMPT, text, rows, &mut term_postings);
+    });
+
+    // Terms are written in key order. Equal bitmaps reuse the first term's posting id.
     let mut term_postings: Vec<_> = term_postings.into_iter().collect();
     term_postings.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
     let mut fst_builder = MapBuilder::memory();
-    let mut posting_offsets: Vec<(u32, u32)> = Vec::with_capacity(term_postings.len());
-    let mut postings_blob: Vec<u8> = Vec::new();
-
-    for (idx, (term_key, bm)) in term_postings.into_iter().enumerate() {
+    let mut postings = postings::Postings::default();
+    for (term_key, bm) in term_postings {
         fst_builder
-            .insert(&term_key, idx as u64)
+            .insert(&term_key, postings.intern(&bm)?)
             .map_err(|e| DozoError::Internal(format!("fst insert: {e}")))?;
-        let off = u32::try_from(postings_blob.len())
-            .map_err(|_| DozoError::Internal("fts postings blob exceeds u32".into()))?;
-        let ser_len = bm.serialized_size();
-        bm.serialize_into(&mut postings_blob)
-            .map_err(|e| DozoError::Internal(format!("roaring serialize: {e}")))?;
-        let len = u32::try_from(ser_len)
-            .map_err(|_| DozoError::Internal("roaring bitmap exceeds u32".into()))?;
-        posting_offsets.push((off, len));
     }
+    let postings::Postings { offsets: posting_offsets, blob: postings_blob, .. } = postings;
     let fst_bytes = fst_builder
         .into_inner()
         .map_err(|e| DozoError::Internal(format!("fst finish: {e}")))?;
@@ -986,11 +975,13 @@ pub(crate) async fn candidate_rows_for_fragments_async(
 }
 
 #[cfg(test)]
+mod prefix_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{SpanId, ThreadId, TraceId};
 
-    fn dummy_span(agent: &str, prompt: Option<&str>, tool: Option<&str>, attrs: &str) -> Span {
+    pub(super) fn dummy_span(agent: &str, prompt: Option<&str>, tool: Option<&str>, attrs: &str) -> Span {
         Span {
             trace_id: TraceId(1),
             span_id: SpanId(1),

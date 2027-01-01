@@ -22,6 +22,25 @@ use crate::paged_search::PagedSearchRequest;
 use crate::run::{build_run, RunKind};
 
 const T0: i64 = 1_800_000_000_000;
+
+#[test]
+fn omitted_export_ids_can_resume_pre_upgrade_cursors() {
+    use serde_json::json;
+
+    for (kind, body) in [
+        (CursorKind::ExportSearch, json!({"q":"status:error"})),
+        (CursorKind::ExportSample, json!({"q":null,"sample":{"n":3,"seed":7}})),
+    ] {
+        let req: ExportRequest = serde_json::from_value(body.clone()).unwrap();
+        let mut previous = body;
+        // The old JSON writer always emitted an ID list, even for an all-trace query.
+        previous["trace_ids"] = json!([]);
+        previous["format"] = json!("jsonl");
+        let old_hash = cursor::query_hash(kind, &previous).unwrap();
+        assert_eq!(cursor::query_hash(kind, &req).unwrap(), old_hash);
+    }
+}
+
 /// Arrival times of "legacy" rows: before any run id this test creates, so the ULID cap is idle.
 const LEGACY_MS: i64 = 1_700_000_000_000;
 
@@ -343,4 +362,16 @@ async fn jsonl_export_splits_escape_heavy_traces_by_their_encoded_size() {
         let alone = ExportRequest { trace_ids: ids(&[62]), format: ExportFormat::Jsonl, cursor, ..Default::default() };
         assert!(matches!(engine.export_page(&alone).await.map(|_| ()), Err(DozoError::InvalidInput(_))), "one trace above the cap");
     }
+}
+
+#[tokio::test]
+async fn decimal_cost_survives_change_feed_wire_roundtrip() {
+    let eng = Dozo::open_in_memory(config()).await.unwrap();
+    let mut item = span(9, 1, T0, "paid");
+    item.cost_usd = 0.125;
+    ingest(&eng, vec![item]).await;
+    let json = serde_json::to_vec(&feed(&eng, None, None).await).unwrap();
+    let parsed: ChangesResponse = serde_json::from_slice(&json).unwrap();
+    assert_eq!(parsed.changes[0].span.cost_usd, 0.125);
+    eng.shutdown().await;
 }

@@ -285,7 +285,7 @@ dependencies = [
  "memchr",
  "num",
  "serde",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
  "simdutf8",
 ]
 
@@ -322,7 +322,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af7686986a3bf2254c9fb130c623cdcb2f8e1f15763e7c71c310f0834da3d292"
 dependencies = [
  "serde",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -410,7 +410,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde_path_to_error",
  "serde_urlencoded",
  "sync_wrapper",
@@ -1008,7 +1008,7 @@ dependencies = [
  "datafusion-session",
  "futures",
  "object_store",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
  "tokio",
 ]
 
@@ -1087,7 +1087,7 @@ dependencies = [
  "indexmap",
  "paste",
  "recursive",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
  "sqlparser",
 ]
 
@@ -1452,7 +1452,8 @@ dependencies = [
  "prost",
  "roaring",
  "serde",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
+ "serde_json 1.0.154 (git+https://github.com/serde-rs/json?rev=20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8)",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2375,7 +2376,7 @@ dependencies = [
  "reqwest",
  "ring",
  "serde",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde_urlencoded",
  "thiserror",
  "tokio",
@@ -2880,7 +2881,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pki-types",
  "serde",
- "serde_json",
+ "serde_json 1.0.154 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
@@ -3101,6 +3102,18 @@ name = "serde_json"
 version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.154"
+source = "git+https://github.com/serde-rs/json?rev=20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8#20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8"
 dependencies = [
  "itoa",
  "memchr",

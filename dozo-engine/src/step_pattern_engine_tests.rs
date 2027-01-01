@@ -209,6 +209,11 @@ async fn step_match_reports_step_order_positions_and_span_hashes() {
     let v = serde_json::to_value(&resp).unwrap();
     assert_eq!(v["hits"][0]["step_match"]["steps"][0]["element"], 0);
     assert_eq!(v["hits"][0]["step_match"]["steps"][1]["step_index"], 4);
+    for (i, id) in [1002, 1004].into_iter().enumerate() {
+        let matched = &v["hits"][0]["step_match"]["steps"][i];
+        assert_eq!(matched["span_id"], SpanId(id).to_ulid_string());
+        assert_eq!(matched["step"], id as usize - 1000 + 1);
+    }
     let mut tied = trace(9, 90_000, &[("search", "ok", "x")]);
     tied[1].start_time_ms = 90_000; // child starts in the same millisecond as its root
     e.ingest(SpanBatch { batch_id: None, spans: tied }).await.unwrap();

@@ -60,3 +60,29 @@ impl From<Span> for SpanDetailWireOut {
         }
     }
 }
+
+/// One NDJSON row from a trace or thread read. Use `TraceRow<TraceSpanWireOut>`
+/// for the default view and `TraceRow<SpanDetailWireOut>` for `?detail=true`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TraceRow<T> {
+    /// Provisional 1-based position. Omitted on thread reads, which may show
+    /// only part of a trace, and by older servers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    /// Keep `span.trace_id` and `span.span_id` as the durable reference.
+    #[serde(flatten)]
+    pub span: T,
+}
+
+pub(crate) fn wire_rows<S, W>(
+    spans: Vec<S>,
+    trace: bool,
+    fields: fn(&S) -> crate::step_order::StepFields,
+    encode: fn(S) -> W,
+) -> impl Iterator<Item = TraceRow<W>> {
+    let steps = trace.then(|| crate::step_order::positions(spans.iter().map(fields)));
+    spans.into_iter().enumerate().map(move |(i, span)| TraceRow {
+        step: steps.as_ref().map(|pos| pos[i]),
+        span: encode(span),
+    })
+}

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 228" width="780" height="228" role="img" aria-labelledby="title description">
+  <title id="title">Full-text index size with growing prompts</title>
+  <desc id="description">For 20,000 spans in each profile, the full-text index shrinks by 29 to 31 percent. Parquet size stays the same.</desc>
+  <style>
+    text { font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #334155; font-variant-numeric: tabular-nums; }
+    .heading { fill: #0F172A; font-size: 17px; font-weight: 700; }
+    .size { fill: white; font-weight: 600; }
+    .saved { fill: #0F766E; font-weight: 700; }
+  </style>
+  <rect x=".5" y=".5" width="779" height="227" rx="10" fill="white" stroke="#E2E8F0"/>
+  <text x="26" y="31" class="heading">Full-text index size with growing prompts</text>
+  <text x="26" y="52">20,000 spans per profile · one compacted run · unchanged Parquet size</text>
+  <rect x="94" y="72" width="11" height="11" rx="2" fill="#0F766E"/>
+  <text x="112" y="82">Current index</text>
+  <rect x="249" y="72" width="11" height="11" rx="2" fill="#CBD5E1"/>
+  <text x="267" y="82">Space saved</text>
+  <text x="638" y="82" text-anchor="end">Original</text>
+  <text x="751" y="82" text-anchor="end">Reduction</text>
+  <text x="26" y="114">Chat</text>
+  <rect x="94" y="96" width="438.61" height="26" rx="4" fill="#CBD5E1"/>
+  <rect x="94" y="96" width="312.41" height="26" rx="4" fill="#0F766E"/>
+  <text x="396.41" y="114" class="size" text-anchor="end">69.42 MB</text>
+  <text x="638" y="114" text-anchor="end">97.47 MB</text>
+  <text x="751" y="114" class="saved" text-anchor="end">28.8%</text>
+  <text x="26" y="153">Tools</text>
+  <rect x="94" y="135" width="356.25" height="26" rx="4" fill="#CBD5E1"/>
+  <rect x="94" y="135" width="245.50" height="26" rx="4" fill="#0F766E"/>
+  <text x="329.50" y="153" class="size" text-anchor="end">54.56 MB</text>
+  <text x="638" y="153" text-anchor="end">79.17 MB</text>
+  <text x="751" y="153" class="saved" text-anchor="end">31.1%</text>
+  <text x="26" y="192">Mixed</text>
+  <rect x="94" y="174" width="424.00" height="26" rx="4" fill="#CBD5E1"/>
+  <rect x="94" y="174" width="298.32" height="26" rx="4" fill="#0F766E"/>
+  <text x="382.32" y="192" class="size" text-anchor="end">66.29 MB</text>
+  <text x="638" y="192" text-anchor="end">94.22 MB</text>
+  <text x="751" y="192" class="saved" text-anchor="end">29.6%</text>
+</svg>

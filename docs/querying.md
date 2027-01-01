@@ -5,6 +5,7 @@ Dozo gives you six ways to read stored traces, depending on the question you are
 - `POST /v1/search` for keyword, phrase, metadata, JSON attribute, and annotation search.
 - `POST /v1/aggregate` for fast sidecar-only counts, error rates, latency percentiles, costs, and score averages.
 - `POST /v1/traces/query`, `POST /v1/threads/query`, `POST /v1/traces/diff`, and `POST /v1/traces/variants` for agent failure patterns, trajectory comparisons, and the most common (and rarest) step orders.
+- `GET /v1/traces/{trace_id}?view=preview` for [byte-budgeted span summaries](mcp.md#preview-a-trace).
 - `GET /v1/traces/{trace_id}` and `GET /v1/threads/{thread_id}` for streaming full span payloads.
 - `GET /v1/tail` for watching newly committed spans live over Server-Sent Events (SSE).
 - `GET /v1/duckdb/view.sql` and `POST /v1/export` for ad-hoc SQL and eval dataset exports.
@@ -240,13 +241,13 @@ Each hit adds one witness (the steps consumed by `step` elements, in order):
 ```json
 "step_match": {
   "steps": [
-    { "element": 0, "step_index": 2, "step": 3, "span_hash": "9c1f4e0a77b3d215", "start_time_ms": 1767225600200 },
-    { "element": 2, "step_index": 4, "step": 5, "span_hash": "03ab5d91c2e86f40", "start_time_ms": 1767225600400 }
+    { "element": 0, "step_index": 2, "step": 3, "span_id": "01K7NKVABG9B3CFZHF21X2YF10", "span_hash": "9c1f4e0a77b3d215", "start_time_ms": 1767225600200 },
+    { "element": 2, "step_index": 4, "step": 5, "span_id": "01K7NKVABG9B3CFZHF21X2YF11", "span_hash": "03ab5d91c2e86f40", "start_time_ms": 1767225600400 }
   ]
 }
 ```
 
-`step_index` is the 0-based position of the span in the trace's step order: spans sorted by `start_time_ms`, then tree depth (a parent before its children), then `span_hash`. `step` is the same position counted from 1: the [step number](reference.md#step-numbers) that `POST /v1/traces/diff` and the MCP `dozo_get_trace` tool show for that span, before and after compaction. See [the step pattern reference](reference.md#step-pattern-reference) for every field, the limits, and the matching guarantees.
+`step_index` is the 0-based position in trace order, and `step` is the provisional [step number](reference.md#step-numbers) counted from 1. Save the enclosing `trace_id` and the witness's `span_id`. Dozo resolves these IDs from the filter index only for returned matches. See the [step pattern reference](reference.md#step-pattern-reference) for matching guarantees.
 
 ### In-flight or stalled traces
 
@@ -314,7 +315,7 @@ Dozo matches up the steps of both runs (longest common subsequence over `span_ty
 }
 ```
 
-Every entry of `steps_a` and `steps_b` also carries `step`, the span's 1-based [step number](reference.md#step-numbers) (`step_index + 1`); MCP `dozo_get_trace` shows the same numbers. Read it as: the first three steps are identical, then run B is missing `verify`, and the `submit` step that follows exists in both runs but with a different status. `index_a` / `index_b` index `steps_a` / `steps_b` in the same response. See [the aligned diff reference](reference.md#aligned-trace-diff-reference) for every `kind` and the cost bound on long traces.
+Every entry in `steps_a` and `steps_b` carries its immutable `span_id` and provisional [step number](reference.md#step-numbers) (`step_index + 1`). The first divergence also includes the affected span IDs, even on a short MCP page. Read it as: the first three steps are identical, then run B is missing `verify`, and the `submit` step that follows exists in both runs but with a different status. `index_a` / `index_b` index `steps_a` / `steps_b` in the same response. See [the aligned diff reference](reference.md#aligned-trace-diff-reference) for every `kind` and the cost bound on long traces.
 
 ### Group traces by step order (variants)
 
@@ -567,7 +568,7 @@ All routes and fields: [Saved rules](reference.md#saved-rules) and [saved rule r
 
 ## Export eval datasets
 
-Export matching traces as either newline-delimited JSON (`jsonl`, default) or a single Parquet file (`parquet`) for offline evaluation suites and fine-tuning jobs.
+Export matching traces as newline-delimited JSON (`jsonl`, default) or a Parquet file (`parquet`). Use [`atif2`](atif.md#what-round-trips) for a self-contained ATIF v2 document of complete imported trajectories.
 
 ```bash
 # Export up to 200 traces containing tool errors as JSONL
@@ -583,7 +584,7 @@ curl -s http://127.0.0.1:18095/v1/export \
   > eval_subset.parquet
 ```
 
-Exports enforce safety caps of 2,000 traces, 50,000 spans, and 64 MiB per request. To export more, page: send `"cursor": ""` for the first page, then pass back the `X-Dozo-Next-Cursor` response header as `cursor` until the header is absent. A paged export ends a page cleanly before the trace that would cross a cap instead of failing, and never splits a trace across pages. The 64 MiB cap is checked against the encoded bytes (escaped JSONL lines, or the final Parquet file), so only a single trace that alone exceeds a cap returns `400`. The cursor stays about 120 bytes even when thousands of traces share one millisecond. Omit both `q` and `trace_ids` (`{}`) to export every live trace, newest first; an explicit `"trace_ids": []` exports zero traces. Page either `q` or `trace_ids`, not both. `"sample": {"n": ..., "seed": ...}` exports a [repeatable sample](#repeatable-samples) of the matching (or listed) traces.
+Exports enforce safety caps of 2,000 traces, 50,000 spans, and 64 MiB per request. The default limit is 500 traces. ATIF always pages. For JSONL and Parquet send `"cursor": ""` on the first request to enable paging. Pass back the `X-Dozo-Next-Cursor` response header as `cursor` until the header is absent. A paged export ends a page cleanly before the trace that would cross a cap instead of failing, and never splits a trace across pages. The 64 MiB cap is checked against the encoded bytes (the encoded JSONL, ATIF or Parquet document), so only a single trace that alone exceeds a cap returns `400`. The cursor stays about 120 bytes even when thousands of traces share one millisecond. Omit both `q` and `trace_ids` (`{}`) to export every live trace, newest first; an explicit `"trace_ids": []` exports zero traces. Page either `q` or `trace_ids`, not both. `"sample": {"n": ..., "seed": ...}` exports a [repeatable sample](#repeatable-samples) of the matching (or listed) traces.
 
 ```bash
 cursor=""; i=0
