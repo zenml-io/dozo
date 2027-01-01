@@ -5,6 +5,8 @@
 //! or manifest internals.
 
 mod access_log;
+pub mod atif;
+mod atif_ingest;
 mod aggregate;
 mod aggregate_util;
 mod annotation_check;
@@ -18,8 +20,8 @@ pub mod check_store;
 mod cursor;
 mod dedup;
 mod disk_cache;
-mod engine;
-mod export;
+pub mod engine;
+pub mod export;
 mod feed;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
@@ -37,7 +39,7 @@ mod mcp_lists;
 mod mcp_schema;
 mod mcp_spans;
 mod metrics;
-mod model;
+pub mod model;
 mod paged_search;
 mod pagesize;
 mod attr_cmp;
@@ -84,7 +86,7 @@ mod trace_load;
 mod traj_span;
 mod trajectory;
 mod variants;
-mod wire;
+pub mod wire;
 #[cfg(test)]
 mod bloom_external_tests;
 #[cfg(test)]
@@ -176,6 +178,7 @@ mod trace_align_tests;
 #[cfg(test)]
 mod variants_tests;
 
+pub use atif_ingest::AtifReceipt;
 pub use changes::{ChangeRow, ChangesRequest, ChangesResponse};
 pub use cursor::SampleSpec;
 pub use variants::{

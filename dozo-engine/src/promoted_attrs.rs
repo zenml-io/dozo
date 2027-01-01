@@ -14,9 +14,8 @@
 //! list) gives the same answer through the JSON fallback, and compaction just recomputes the
 //! columns from `attributes_json` with the writer's current list.
 //!
-//! Why an explicit list and not Parquet VARIANT shredding: `parquet` 55.2 has no VARIANT logical
-//! type, and an explicit list keeps the stored layout predictable (the operator decides which
-//! columns exist, so DuckDB view columns and sidecar size never change behind their back).
+//! A nonempty explicit list fixes the stored layout. With no configuration,
+//! only native Harbor imports have default columns, for the four trial fields.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -234,6 +233,19 @@ pub(crate) enum Scalar {
 pub(crate) struct Extracted {
     pub attrs: Vec<PromotedAttr>,
     pub cols: Vec<Vec<Option<Scalar>>>,
+}
+
+/// Apply the same defaults on ingest, compaction, retention and deletion.
+/// An unrelated run keeps its previous Parquet and sidecar layout.
+pub(crate) fn extract_for_run(spans: &[Span], configured: &PromotedAttrs) -> Result<Option<Extracted>> {
+    if !configured.is_empty() {
+        return Ok(Some(extract(spans, configured)));
+    }
+    if spans.iter().any(crate::atif::is_harbor) {
+        let defaults = PromotedAttrs::parse(crate::atif::HARBOR_PROMOTED_ATTRS)?;
+        return Ok(Some(extract(spans, &defaults)));
+    }
+    Ok(None)
 }
 
 /// Parse each span's `attributes_json` once and pull out every promoted attribute.

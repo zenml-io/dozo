@@ -39,6 +39,11 @@ prost = "0.13"
 roaring = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Isolate lossless ATIF numbers from the registry crate. Cargo unifies features
+# across consumers, and arbitrary_precision breaks Serde's untagged/flattened
+# decimal fields (including annotation scores and the change feed). This is
+# upstream serde_json 1.0.154, pinned separately for the private ATIF codec.
+atif_json = { package = "serde_json", git = "https://github.com/serde-rs/json", rev = "20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8", features = ["arbitrary_precision"] }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"

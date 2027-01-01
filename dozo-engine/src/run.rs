@@ -33,7 +33,7 @@ use crate::model::{
     ThreadSummary, TraceId, TraceSpan,
 };
 use crate::pagesize::choose_page_layout;
-use crate::promoted_attrs::{extract, frame_cols_v4, split_cols_v4, PromotedAttrs, PromotedCols, COLS_V4_MAGIC};
+use crate::promoted_attrs::{extract_for_run, frame_cols_v4, split_cols_v4, PromotedAttrs, PromotedCols, COLS_V4_MAGIC};
 pub(crate) use crate::span_parquet::{encode_spans_parquet, record_batch_to_spans};
 use crate::parquet_guard::{validate_offset_indexes, validate_parquet_footer};
 use crate::sidecar_guard::{
@@ -704,7 +704,7 @@ pub(crate) fn build_run_with(
     let max_thread_id = spans.last().unwrap().thread_id.0.clone();
 
     // 1. Write Parquet with bounded row groups and tuned wide-column Zstd settings.
-    let extracted = (!promoted.is_empty()).then(|| extract(&spans, promoted));
+    let extracted = extract_for_run(&spans, promoted)?;
     let layout = choose_page_layout(&spans, kind, zstd_level);
     let parquet_buf = crate::span_parquet::encode_spans_parquet_with(&spans, zstd_level, layout, extracted.as_ref())?;
 

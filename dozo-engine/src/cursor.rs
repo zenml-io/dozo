@@ -155,6 +155,11 @@ pub(crate) fn query_hash(kind: CursorKind, req: &impl Serialize) -> Result<[u8; 
     if let Some(obj) = v.as_object_mut() {
         obj.remove("cursor");
         obj.remove("limit");
+        // Older export requests always hashed an empty ID list when no IDs
+        // were supplied. Keep their live cursors valid across an upgrade.
+        if matches!(kind, CursorKind::ExportSearch | CursorKind::ExportSample) {
+            obj.entry("trace_ids").or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        }
     }
     let body = serde_json::to_vec(&v)
         .map_err(|e| DozoError::Internal(format!("cursor query encode: {e}")))?;

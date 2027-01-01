@@ -16,6 +16,7 @@
 //!
 //! Transparently decodes legacy v1 and v2 FTS sidecars as well.
 
+mod atif;
 mod postings;
 mod prefix;
 
@@ -327,10 +328,11 @@ fn index_json_attributes(attrs_json: &str, row_ord: u32, map: &mut TermPostings)
     if trimmed.len() <= 2 || trimmed == "{}" {
         return;
     }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+    let Ok(mut val) = serde_json::from_str::<Value>(trimmed) else {
         return;
     };
     let mut count = 0usize;
+    atif::index_projection(&mut val, row_ord, &mut count, map);
     index_json_value("", &val, 0, row_ord, &mut count, map);
 }
 
