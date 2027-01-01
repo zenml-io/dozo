@@ -50,8 +50,10 @@ everystate -workers 2 -deadlock \
 
 ## Coverage & Sync Record
 
-- **Covered-files digest (SHA-256):** `bb33ba5a1a255475ffc599648feb579d67e93adef74439ba32c949f41397bb20`
-- **Last confirmed sync commit:** `fb3b94be0b7b783d681475f8abf081d1bac62edd` (`fb3b94b`, human provenance only)
+- **Covered-files digest (SHA-256):** `9fdbcc2aad3cb476ab2a4d7a671d43e0a0506c921fae3c25ba19d915d169a701`
+- **Last confirmed sync commit:** `51bffb139e913d1647f7ebe87ec89b81a44a7497` (`51bffb1`, human provenance only)
+- **ATIF and preview verification:** The commit above contains the verified Rust code. The only covered edits update the MCP tool count in a test. ATIF publishes ordinary span batches through the existing writer. The CAS, fencing, retirement and GC transitions are unchanged.
+- **Local memory check (2027-01-01):** On Apple Silicon the unchanged `.spans` model peaked at 4.78 GB RSS with two workers. Running the same pinned checker with `MIMALLOC_DISALLOW_ARENA_ALLOC=1 MIMALLOC_PURGE_DELAY=0 MIMALLOC_EAGER_COMMIT=0` measured 2.47 and 2.82 GB with two workers and 2.27 GB with four. All runs explored 5,393,704 distinct states. These environment variables affect only the checker’s allocator.
 - **Drift guard:** `uv run scripts/check_manifest_sync.py` (CI job `manifest-sync`). It hashes the four covered files (sorted by path: `path NUL length NUL bytes` each, SHA-256) and fails unless this file and the `.tla` header record the same digest, that digest equals the current one, and both record the same 40-character provenance commit. It never looks the commit up in git, so it works in fresh clones, forks, shallow checkouts and after squash merges. On a pull request CI checks GitHub's merge commit, so any PR or stale branch that changes a covered file without re-recording the digest fails. `--print-digest` prints the current digest; `--rev HEAD` checks committed state only.
 - **Spec files:**
   - `formal/DozoManifestProtocol.tla`
@@ -74,7 +76,7 @@ Check whether a branch touched any covered file since the model was last verifie
 
 ```bash
 uv run scripts/check_manifest_sync.py            # fails and prints the new digest if so
-git diff fb3b94be0b7b783d681475f8abf081d1bac62edd -- dozo-engine/src/{catalog,engine,store,local_store}.rs
+git diff 51bffb139e913d1647f7ebe87ec89b81a44a7497 -- dozo-engine/src/{catalog,engine,store,local_store}.rs
 ```
 
 ## Properties Verified (Plain English)

@@ -1,12 +1,13 @@
 # Send traces to Dozo
 
-Dozo accepts traces over three HTTP formats:
+Dozo accepts four trace formats over HTTP.
 
 - Binary OTLP/protobuf on `POST /v1/traces` (`Content-Type: application/x-protobuf`, optional `Content-Encoding: gzip` or `zstd`).
 - OTLP/JSON on `POST /v1/traces` (`Content-Type: application/json`, optional `gzip` or `zstd`).
 - Canonical JSON batches on `POST /v1/ingest` (`Content-Type: application/json`, optional `gzip` or `zstd`).
+- [ATIF v2](atif.md) consolidated trajectories, event streams and Harbor bundles on `POST /v1/ingest/atif` (optional `gzip` or `zstd`).
 
-All three endpoints return HTTP `200` only after Dozo writes the `.krun` object and commits it to the `CURRENT` manifest. Every request body (after decompression) must stay within 256 MiB.
+A successful write returns HTTP `200` after Dozo commits the `.krun` object to `CURRENT`. A fully replayed ATIF chunk can succeed with zero new spans. Every request body (after decompression) must stay within 256 MiB.
 
 ## Send traces with the OpenTelemetry Python SDK
 
@@ -209,5 +210,5 @@ curl -s http://127.0.0.1:18095/v1/ingest \
 - **Non-zero OTLP IDs:** Dozo rejects all-zero `trace_id`, `span_id`, and `parent_span_id` values with HTTP `400`.
 - **Custom statuses:** `status` accepts any string up to 64 bytes, such as `"timeout"` or `"cancelled"`. Both `"error"` and `"timeout"` count as errors in rollups and `--retention-keep-errors`.
 - **Repeated spans:** Dozo identifies a span by `(trace_id, span_id)` and keeps one copy of it, however often it arrives. A collector that re-sends spans regrouped into different batches, a retry that arrives after its `batch_id` has left the last-1,000 window, or an SDK that exports the same spans again after a restart therefore never double-counts anything. When two copies differ, the **later arrival wins**: the copy with the larger `arrival_time_ms` (the server receive time for OTLP; the field you send, or `end_time_ms` when omitted, for `POST /v1/ingest`). On equal `arrival_time_ms` the larger `end_time_ms` wins, so you can send a span when it starts and again when it ends. On a full tie the later commit wins. Dozo drops repeats inside one batch before writing it, drops superseded copies during compaction, and hides any that remain in older runs from every query, count, rollup, export and DuckDB view.
-- **Failover retries:** If a writer loses a manifest compare-and-swap during a failover, `/v1/traces` and `/v1/ingest` return HTTP `503 Service Unavailable` so OpenTelemetry exporters retry instead of dropping spans.
+- **Failover retries:** If a writer loses a manifest compare-and-swap during a failover, `/v1/traces`, `/v1/ingest` and `/v1/ingest/atif` return HTTP `503 Service Unavailable` so OpenTelemetry exporters retry instead of dropping spans.
 - **Read-only instances:** Posting to a `--read-only` replica returns HTTP `405 Method Not Allowed`.

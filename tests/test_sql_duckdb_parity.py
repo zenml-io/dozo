@@ -242,6 +242,38 @@ QUERIES = [
 ]
 
 
+def test_native_harbor_columns_match_duckdb_before_and_after_compaction() -> None:
+    # The first run has only JSON. The ATIF run supplies all four typed columns
+    # without --promote-attr, and compaction recomputes them on both runs.
+    legacy = {"task_name": "older", "trial_id": "trial-1", "reward": 0.25, "passed": False}
+    trial = {
+        "records": [
+            {"type": "meta", "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"}},
+            {"type": "trajectory", "trajectory_id": "run", "trajectory": {"agent": {"name": "agent"}}},
+            {"type": "step", "trajectory_id": "run",
+             "step": {"step_id": 1, "source": "agent", "content": [{"type": "text", "text": "done"}]}},
+        ],
+        "harbor_result": {"task_name": "newer", "id": "trial-2",
+                          "verifier_result": {"rewards": {"reward": 0.75}, "passed": True}},
+    }
+    sql = """
+        SELECT "attr.harbor.task_name", "attr.harbor.trial_id", "attr.harbor.reward", "attr.harbor.passed"
+        FROM dozo_spans ORDER BY "attr.harbor.trial_id", span_id
+    """
+    with tempfile.TemporaryDirectory() as data_dir, tempfile.TemporaryDirectory() as tmp, dozo(data_dir) as url:
+        post(url, "/v1/ingest", batch([make_span(1, 0, {"harbor": legacy})]))
+        post(url, "/v1/ingest/atif", trial)
+        for compact in (False, True):
+            if compact:
+                assert post(url, "/v1/compact", {}).json()["runs_compacted"] == 2
+            with duckdb_conn(url, Path(tmp)) as con:
+                assert assert_parity(url, con, sql) == [
+                    ["older", "trial-1", 0.25, False],
+                    ["newer", "trial-2", 0.75, True],
+                    ["newer", "trial-2", 0.75, True],
+                ]
+
+
 def test_sql_endpoint_matches_duckdb_on_the_same_live_runs() -> None:
     with tempfile.TemporaryDirectory() as data_dir, tempfile.TemporaryDirectory() as tmp:
         victim, triaged = build_store(data_dir)

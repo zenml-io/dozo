@@ -431,20 +431,64 @@ def render_complex_search_svg() -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_prompt_fts_svg() -> str:
+    """Compacted FTS bytes from bench_realistic.py, seed 20261203. See docs/PROMPT_PREFIXES.md."""
+    sizes = [
+        ("Chat", 97_469_734, 69_424_260),
+        ("Tools", 79_167_034, 54_555_368),
+        ("Mixed", 94_221_839, 66_292_234),
+    ]
+    lines = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 228" width="780" height="228" role="img" aria-labelledby="title description">',
+        '  <title id="title">Full-text index size with growing prompts</title>',
+        '  <desc id="description">For 20,000 spans in each profile, the full-text index shrinks by 29 to 31 percent. Parquet size stays the same.</desc>',
+        '  <style>',
+        "    text { font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #334155; font-variant-numeric: tabular-nums; }",
+        '    .heading { fill: #0F172A; font-size: 17px; font-weight: 700; }',
+        '    .size { fill: white; font-weight: 600; }',
+        '    .saved { fill: #0F766E; font-weight: 700; }',
+        '  </style>',
+        '  <rect x=".5" y=".5" width="779" height="227" rx="10" fill="white" stroke="#E2E8F0"/>',
+        '  <text x="26" y="31" class="heading">Full-text index size with growing prompts</text>',
+        '  <text x="26" y="52">20,000 spans per profile · one compacted run · unchanged Parquet size</text>',
+        '  <rect x="94" y="72" width="11" height="11" rx="2" fill="#0F766E"/>',
+        '  <text x="112" y="82">Current index</text>',
+        '  <rect x="249" y="72" width="11" height="11" rx="2" fill="#CBD5E1"/>',
+        '  <text x="267" y="82">Space saved</text>',
+        '  <text x="638" y="82" text-anchor="end">Original</text>',
+        '  <text x="751" y="82" text-anchor="end">Reduction</text>',
+    ]
+    for i, (name, before, after) in enumerate(sizes):
+        y = 96 + 39 * i
+        old_width, new_width = (n / 1e6 * 4.5 for n in (before, after))
+        lines += [
+            f'  <text x="26" y="{y + 18}">{name}</text>',
+            f'  <rect x="94" y="{y}" width="{old_width:.2f}" height="26" rx="4" fill="#CBD5E1"/>',
+            f'  <rect x="94" y="{y}" width="{new_width:.2f}" height="26" rx="4" fill="#0F766E"/>',
+            f'  <text x="{84 + new_width:.2f}" y="{y + 18}" class="size" text-anchor="end">{after / 1e6:.2f} MB</text>',
+            f'  <text x="638" y="{y + 18}" text-anchor="end">{before / 1e6:.2f} MB</text>',
+            f'  <text x="751" y="{y + 18}" class="saved" text-anchor="end">{1 - after / before:.1%}</text>',
+        ]
+    return "\n".join([*lines, "</svg>", ""])
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     lat_path = OUT_DIR / "benchmark_latency.svg"
     sto_path = OUT_DIR / "storage_and_read_amp.svg"
     scale_path = OUT_DIR / "scale_1m.svg"
     complex_path = OUT_DIR / "complex_search_bench.svg"
+    prompt_path = OUT_DIR / "prompt_fts.svg"
     lat_path.write_text(render_latency_svg(), encoding="utf-8")
     sto_path.write_text(render_storage_svg(), encoding="utf-8")
     scale_path.write_text(render_scale_1m_svg(), encoding="utf-8")
     complex_path.write_text(render_complex_search_svg(), encoding="utf-8")
+    prompt_path.write_text(render_prompt_fts_svg(), encoding="utf-8")
     print(f"Wrote {lat_path} ({lat_path.stat().st_size} B)")
     print(f"Wrote {sto_path} ({sto_path.stat().st_size} B)")
     print(f"Wrote {scale_path} ({scale_path.stat().st_size} B)")
     print(f"Wrote {complex_path} ({complex_path.stat().st_size} B)")
+    print(f"Wrote {prompt_path} ({prompt_path.stat().st_size} B)")
 
 
 if __name__ == "__main__":
